@@ -7,46 +7,45 @@ struct PaletteFrame: Equatable {
     let selection: Int
 }
 
-/// Palette state shared between the panel's SwiftUI tree and the coordinator.
 @MainActor
 @Observable
 final class PaletteState {
-    var mode: PaletteMode = .launcher
+    var mode: PaletteMode = .launcher { didSet { restoredSelection = nil } }
     /// The screens below `mode`, innermost last: a summon starts a new one, navigating pushes on.
     private(set) var backStack: [PaletteFrame] = []
-    var query: String = ""
+    var query: String = "" { didSet { restoredSelection = nil } }
+    @ObservationIgnored private(set) var restoredSelection: Int?
     var selection: Int = 0
+    var selectedWidget: LauncherWidget?
     /// True while an IME holds marked text, which leaves `query` empty. The panel publishes it.
     var isComposing = false
-    /// The clipboard screen's type filter, reset with the rest of the screen state on each summon.
-    var clipboardFilter: ClipboardFilter = .all
-    /// The file search screen's type filter, reset on each summon like the clipboard's.
+    var clipboardFilter: ClipboardFilter = .all {
+        didSet { if oldValue != clipboardFilter { restoredSelection = nil } }
+    }
     var fileSearchFilter: FileSearchFilter = .all
-    /// The emoji picker's visible category, reset with the rest of a freshly opened screen.
     var emojiCategoryFilter: EmojiCategoryFilter = .all
     /// Nil means the configured default; zoom only overrides it for this picker session.
     var emojiGridColumnsOverride: EmojiGridColumns?
-    /// Whether file search draws its Quick Look overlay; it follows whatever row is selected.
-    var fileSearchQuickLook = false
     /// Ordering out leaves the SwiftUI tree mounted, so a media preview needs this to stop playing.
     private(set) var isVisible = false
+    /// A launcher reset while hidden has no selection to preserve on the next show.
+    private(set) var isPoppedToRoot = false
     /// Changes every time the palette is shown so the search field can re-focus.
     var focusToken = UUID()
-    /// Bumped when a screen opens fresh, so lists snap to the top even when nothing else changed.
+    /// Bumped when a screen opens fresh, so its list lands again even when nothing else changed.
     var resetToken = UUID()
     /// Bumped when an action reorders the list, so the highlight scrolls back into view.
     var followToken = UUID()
+    /// Bumped when an action rewrites the query, so the field lands with the caret after it.
+    private(set) var queryRewriteToken = UUID()
     /// AppKit binds ⌘. to `cancelOperation:`, so the field editor eats it before `onKeyPress`.
     private(set) var pinChordToken = UUID()
     /// Bumped when AppKit resolves ⌘1…⌘0 to a slot index from the physical number row.
     private(set) var favoriteSlotToken = UUID()
-    /// The last slot index from `noteFavoriteSlot`, consumed by the SwiftUI layer.
     private(set) var favoriteSlotIndex: Int?
     /// Bumped for ⌘0 / ⌘+ / ⌘-, which the panel claims before the field editor can.
     private(set) var emojiGridZoomToken = UUID()
-    /// The last zoom from `noteEmojiGridZoom`, consumed by the SwiftUI layer.
     private(set) var emojiGridZoom: EmojiGridZoom?
-    /// Set by the compact bar's overflow to expand without a query; cleared by `prepare`.
     var forceExpanded = false
     /// The paste target, mirrored on every show; `prepare` resets the screen, not this.
     var pasteTarget: PasteTarget?
@@ -60,6 +59,8 @@ final class PaletteState {
     private(set) var commandHeld = false
     /// A chord is a tap, so the numbering waits out the tap before it claims the trailing labels.
     @ObservationIgnored private var commandHoldTask: Task<Void, Never>?
+    /// Set by a chord: the numbering stays hidden until ⌘ is let go.
+    @ObservationIgnored private var commandChorded = false
     /// True while a form field owns the keyboard, so the palette's own text keys stay out of it.
     private(set) var isEditingField = false
     /// True while a control inside a screen has a list open, which owns the arrows and ↵ whole.
@@ -84,16 +85,29 @@ final class PaletteState {
 
     func noteVisible(_ visible: Bool) {
         isVisible = visible
-        // Ordering out leaves the tree mounted, and a preview must not outlive the window.
-        if !visible { fileSearchQuickLook = false }
+        if visible { isPoppedToRoot = false }
     }
 
     var canGoBack: Bool { !backStack.isEmpty }
 
-    /// Open `mode` as the root: a fresh screen with nothing behind it to go back to.
+    func clampedSelection(rowCount: Int) -> Int {
+        rowCount == 0 ? 0 : min(max(selection, 0), rowCount - 1)
+    }
+
     func prepare(mode: PaletteMode) {
+        isPoppedToRoot = !isVisible && mode == .launcher
+        selectedWidget = nil
         backStack.removeAll()
         replace(mode: mode)
+    }
+
+    /// A disabled screen can also be underneath a second command opened by shortcut.
+    func removeScreen(_ mode: PaletteMode) {
+        if self.mode == mode {
+            prepare(mode: .launcher)
+        } else {
+            backStack.removeAll { $0.mode == mode }
+        }
     }
 
     /// Swap the screen in place, leaving whatever it was opened over still behind it.
@@ -102,19 +116,20 @@ final class PaletteState {
         resetToken = UUID()
     }
 
-    /// Open `mode` over the current screen, which a back step returns to.
     func push(mode: PaletteMode) {
-        backStack.append(PaletteFrame(mode: self.mode, query: query, selection: selection))
+        if !self.mode.isNativeEditor {
+            backStack.append(PaletteFrame(mode: self.mode, query: query, selection: selection))
+        }
         replace(mode: mode)
     }
 
-    /// Restore the screen underneath, false when this one is the root.
-    func pop() -> Bool {
+    func pop(preservingSelection: Bool = false) -> Bool {
         guard let frame = backStack.popLast() else { return false }
         openScreen(frame.mode)
         query = frame.query
         selection = frame.selection
-        // Not `resetToken`: snapping to the top would throw away the selection restored here.
+        restoredSelection = preservingSelection ? frame.selection : nil
+        // Not `resetToken`: landing the list again would throw away the selection restored here.
         followToken = UUID()
         return true
     }
@@ -151,7 +166,6 @@ final class PaletteState {
         fileSearchFilter = .all
         emojiCategoryFilter = .all
         emojiGridColumnsOverride = nil
-        fileSearchQuickLook = false
         forceExpanded = false
         dropHoverHighlight()
         menuOpen = false
@@ -175,6 +189,15 @@ final class PaletteState {
         menuPresentationToken = UUID()
     }
 
+    func rewriteQuery(_ text: String) {
+        query = text
+        queryRewriteToken = UUID()
+    }
+
+    func preserveSelection() {
+        restoredSelection = selection
+    }
+
     func noteFavoriteSlot(_ index: Int) {
         favoriteSlotIndex = index
         favoriteSlotToken = UUID()
@@ -190,9 +213,10 @@ final class PaletteState {
         commandHoldTask = nil
         guard held else {
             commandHeld = false
+            commandChorded = false
             return
         }
-        guard !commandHeld else { return }
+        guard !commandHeld, !commandChorded else { return }
         commandHoldTask = Task { [weak self] in
             try? await Task.sleep(for: Self.commandHoldDelay)
             guard !Task.isCancelled else { return }
@@ -200,7 +224,14 @@ final class PaletteState {
         }
     }
 
-    /// Set by whichever screen hands the keyboard to a control of its own.
+    /// A chord's own work, such as Settings starting up, can outlast the hold delay.
+    func noteCommandChord() {
+        commandHoldTask?.cancel()
+        commandHoldTask = nil
+        commandChorded = true
+        commandHeld = false
+    }
+
     func noteEditingField(_ editing: Bool) {
         guard editing != isEditingField else { return }
         isEditingField = editing
@@ -217,7 +248,6 @@ final class PaletteState {
         controlListDismissToken = UUID()
     }
 
-    /// The pointer moved, which re-lights the highlight once it has cleared the arming slop.
     func notePointerMoved(to location: CGPoint) {
         guard !hoverHighlightArmed, HoverArming.isDeliberate(location, from: hoverAnchor) else {
             return

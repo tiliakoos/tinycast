@@ -11,6 +11,7 @@ struct AppEntry: Identifiable, Hashable, Sendable {
         case systemAction
         case windowCommand
         case windowLayout
+        case windowRoom
         case quicklink
         case appleShortcut
         case extensionCommand
@@ -22,82 +23,91 @@ struct AppEntry: Identifiable, Hashable, Sendable {
                 return KindDescriptor(
                     label: "Application", sectionTitle: "Applications",
                     openVerb: "Open Application", canHideFromSearch: true,
-                    canRevealInFinder: true, isSymbolIcon: false)
+                    canRevealInFinder: true, canDragOut: true, isSymbolIcon: false, rankPriority: 4)
             case .systemSettings:
                 return KindDescriptor(
                     label: "System Setting", sectionTitle: "System Settings",
                     openVerb: "Open System Setting", canHideFromSearch: true,
-                    canRevealInFinder: true, isSymbolIcon: false)
+                    canRevealInFinder: true, canDragOut: false, isSymbolIcon: false, rankPriority: 1)
             case .command:
                 return KindDescriptor(
                     label: "Command", sectionTitle: "Commands",
                     openVerb: "Run Command", canHideFromSearch: true,
-                    canRevealInFinder: false, isSymbolIcon: true)
+                    canRevealInFinder: false, canDragOut: false, isSymbolIcon: true, rankPriority: 3)
             case .quickAction:
                 return KindDescriptor(
                     label: "Quick Action", sectionTitle: "Quick Actions",
                     openVerb: "Run Quick Action", canHideFromSearch: true,
-                    canRevealInFinder: false, isSymbolIcon: true)
+                    canRevealInFinder: false, canDragOut: false, isSymbolIcon: true, rankPriority: 3)
             case .customCommand:
                 return KindDescriptor(
                     label: "Custom Command", sectionTitle: "Custom Commands",
                     openVerb: "Run Custom Command", canHideFromSearch: false,
-                    canRevealInFinder: false, isSymbolIcon: true)
+                    canRevealInFinder: false, canDragOut: false, isSymbolIcon: true, rankPriority: 3)
             case .snippet:
                 return KindDescriptor(
                     label: "Snippet", sectionTitle: "Snippets",
                     openVerb: "Paste Snippet", canHideFromSearch: false,
-                    canRevealInFinder: true, isSymbolIcon: true)
+                    canRevealInFinder: true, canDragOut: false, isSymbolIcon: true, rankPriority: 3)
             case .systemAction:
                 return KindDescriptor(
                     label: "System Action", sectionTitle: "System Actions",
                     openVerb: "Run System Action", canHideFromSearch: true,
-                    canRevealInFinder: false, isSymbolIcon: true)
+                    canRevealInFinder: false, canDragOut: false, isSymbolIcon: true, rankPriority: 3)
             case .windowCommand:
                 return KindDescriptor(
                     label: "Window Command", sectionTitle: "Window Management",
                     openVerb: "Move Window", canHideFromSearch: true,
-                    canRevealInFinder: false, isSymbolIcon: true)
+                    canRevealInFinder: false, canDragOut: false, isSymbolIcon: true, rankPriority: 3)
             case .windowLayout:
                 return KindDescriptor(
                     label: "Window Layout", sectionTitle: "Window Layouts",
                     openVerb: "Arrange Windows", canHideFromSearch: true,
-                    canRevealInFinder: false, isSymbolIcon: true)
+                    canRevealInFinder: false, canDragOut: false, isSymbolIcon: true, rankPriority: 3)
+            case .windowRoom:
+                return KindDescriptor(
+                    label: "Room", sectionTitle: "Rooms", openVerb: "Enter Room",
+                    canHideFromSearch: true, canRevealInFinder: false, canDragOut: false,
+                    isSymbolIcon: true, rankPriority: 3)
             case .quicklink:
                 return KindDescriptor(
                     label: "Quicklink", sectionTitle: "Quicklinks",
                     openVerb: "Open Quicklink", canHideFromSearch: false,
-                    canRevealInFinder: false, isSymbolIcon: true)
+                    canRevealInFinder: false, canDragOut: false, isSymbolIcon: true, rankPriority: 2)
             case .appleShortcut:
                 // File-backed so every row draws the Shortcuts app's own icon.
                 return KindDescriptor(
                     label: "Apple Shortcut", sectionTitle: "Apple Shortcuts",
                     openVerb: "Run Shortcut", canHideFromSearch: true,
-                    canRevealInFinder: false, isSymbolIcon: false)
+                    canRevealInFinder: false, canDragOut: false, isSymbolIcon: false, rankPriority: 3)
             case .extensionCommand:
                 // The label is per-entry, the owning extension's title; this is the fallback.
                 return KindDescriptor(
                     label: "Extension", sectionTitle: "Extensions",
                     openVerb: "Run Command", canHideFromSearch: true,
-                    canRevealInFinder: false, isSymbolIcon: true)
+                    canRevealInFinder: false, canDragOut: false, isSymbolIcon: true, rankPriority: 3)
             case .meeting:
                 return KindDescriptor(
                     label: "Meeting", sectionTitle: "Meetings",
                     openVerb: "Join Meeting", canHideFromSearch: false,
-                    canRevealInFinder: false, isSymbolIcon: true)
+                    canRevealInFinder: false, canDragOut: false, isSymbolIcon: true, rankPriority: 1)
             }
         }
     }
 
-    /// Everything that is fixed per kind. A new `Kind` case fails to build until it names all six.
+    /// Fixed per kind: a new `Kind` case fails to build until it names every field.
     struct KindDescriptor: Sendable {
-        let label: String
-        let sectionTitle: String
-        let openVerb: String
+        let label: LocalizedStringResource
+        let sectionTitle: LocalizedStringResource
+        let openVerb: LocalizedStringResource
         /// Only where Settings lists a per-item checkbox to put it back: a hide is never one-way.
         let canHideFromSearch: Bool
         let canRevealInFinder: Bool
+        /// Only an application: a pane or a shortcut dropped on another app opens nothing there.
+        let canDragOut: Bool
         let isSymbolIcon: Bool
+        /// Breaks a full tie, apps first.
+        let rankPriority: Int
     }
 
     let id: String  // file path (or "command:…" id) — always unique
@@ -105,87 +115,68 @@ struct AppEntry: Identifiable, Hashable, Sendable {
     let url: URL
     let bundleID: String?
     let kind: Kind
+    var primaryInstallationID: String?
     /// Set when a feature pane, not this entry's category pane, lists its controls and gates it.
     var settingsOwner: SettingsTab?
     /// Secondary label beside the name, for an entry whose name alone can't say what it acts on.
     var subtitle: String?
     /// Background-refresh dot for a scheduled extension command; nil everywhere else.
     var backgroundRefresh: ExtensionRefreshState?
-    /// Other names as strong as the display name: a snippet's keyword, the name in an Info.plist.
-    var matchAliases: [String] = []
+    /// Ranked like the name: a translation, a rename, `CFBundleAlternateNames`.
+    var alternateTitles: [String] = []
     /// Per-item symbol, for the one kind whose glyph is the user's choice. Nil elsewhere.
     var symbolName: String?
-    /// Other ways to say this entry's name: Spotlight alternates, localizations, romanizations.
-    var alternateNames: [String] = []
-    /// `CFBundleExecutable`, matched literally as a last resort. Applications only.
-    var executableName: String?
+    /// Found by, never ranked by: a declared name, an extension's keywords.
+    var keywords: [String] = []
     /// Moves when the bundle's icon changes on disk, retiring the cached bitmap. Applications only.
     var iconStamp: Int = 0
     /// Set by the feature that produced the entry when its glyph isn't derivable from `kind`.
     var iconOverride: EntryIcon?
-    /// What this entry comes from — an extension's title. Labels the row, and matches weakly.
+    /// What this entry comes from — an extension's title. Labels the row; ranks as a subtitle.
     var ownerName: String?
-    /// The searchable form of every field above, built at publish by `buildAliases`.
-    var aliases: [SearchAlias] = []
+    /// When it landed on disk, so a fresh install can be suggested before its first open.
+    var installedAt: Date?
+    var search = SearchProfile.unnamed
 
     /// Stable identity for learned ranking, favorites, and other per-entry preferences.
     var preferenceKey: String { bundleID ?? id }
 
-    /// What this entry is called, in the shape `EntryNaming` reads.
+    var isPrimaryInstallation: Bool { primaryInstallationID == nil || primaryInstallationID == id }
+
     var naming: EntryNaming.Sources {
         var sources = EntryNaming.Sources(name: name)
-        sources.strongNames = matchAliases
-        sources.translations = alternateNames
-        sources.ownerName = ownerName
-        sources.bundleID = bundleID
-        sources.executableName = executableName
+        sources.alternateTitles = alternateTitles
+        // The subtitle a row prints wins; the owner it replaced still finds the entry.
+        sources.subtitle = subtitle ?? ownerName
+        sources.keywords = keywords + (subtitle == nil ? [] : [ownerName].compactMap { $0 })
         return sources
     }
 
     /// Built once per index change, never per keystroke; only `AppIndex.named` calls it.
-    mutating func buildAliases() { aliases = EntryNaming.aliases(for: naming) }
+    mutating func buildSearchProfile() { search = EntryNaming.profile(for: naming) }
 
-    /// Only a name the entry lacks adds anything; a bundle usually spells itself the same twice.
-    mutating func addStrongName(_ candidate: String) {
-        let existing = [name] + matchAliases
+    mutating func addAlternateTitle(_ candidate: String) {
+        let existing = [name] + alternateTitles
         guard !candidate.isEmpty,
             !existing.contains(where: {
                 FuzzyMatch.normalized($0) == FuzzyMatch.normalized(candidate)
             })
         else { return }
-        matchAliases.append(candidate)
+        alternateTitles.append(candidate)
     }
 
-    var kindLabel: String { ownerName ?? kind.descriptor.label }
+    var kindLabel: String { ownerName ?? kind.descriptor.label.resolved() }
 
-    /// The hotkey action for this entry, or nil when the entry has no addressable action.
     var hotKeyAction: HotKeyAction? {
         switch kind {
-        case .command:
-            return CommandCatalog.command(for: self)?.hotKeyAction
-        case .quickAction:
-            if let command = CommandCatalog.command(for: self) { return command.hotKeyAction }
-            return CustomQuickAction.id(fromEntryID: id).map { .quickAction(id: $0) }
         case .application:
             return bundleID.map { .app(bundleID: $0) }
         case .systemSettings:
             return bundleID.map { .settingsPane(bundleID: $0) }
-        case .customCommand:
-            return CustomCommand.id(fromEntryID: id).map { .customCommand(id: $0) }
-        case .systemAction:
-            return SystemActionCatalog.action(forEntryID: id).map { .systemAction(id: $0.id) }
-        case .windowCommand:
-            if let command = WindowCommandCatalog.command(forEntryID: id) {
-                return .windowCommand(id: command.id)
-            }
-            return CustomWindowSize.id(fromEntryID: id).map { .customWindowSize(id: $0) }
-        case .windowLayout:
-            return WindowLayout.id(fromEntryID: id).map { .windowLayout(id: $0) }
-        case .quicklink:
-            return Quicklink.id(fromEntryID: id).map { .quicklink(id: $0) }
-        case .appleShortcut:
-            return AppleShortcut.id(fromEntryID: id).map { .appleShortcut(id: $0) }
-        case .snippet, .extensionCommand, .meeting:
+        case .command, .quickAction, .customCommand, .systemAction, .windowCommand, .windowLayout,
+            .windowRoom, .quicklink, .appleShortcut, .snippet:
+            return HotKeyAction(entryID: id)
+        case .extensionCommand, .meeting:
             return nil
         }
     }
@@ -195,30 +186,44 @@ struct AppEntry: Identifiable, Hashable, Sendable {
 
     var canHideFromSearch: Bool { kind.descriptor.canHideFromSearch }
 
+    var canDragOut: Bool { kind.descriptor.canDragOut }
+
     /// What this row draws, and the only thing any icon path needs to ask.
     var iconSource: EntryIcon { iconOverride ?? defaultIcon }
 
-    /// Derived from the kind alone: synthetic entries get a symbol tile, everything else its file.
     private var defaultIcon: EntryIcon {
         guard kind.descriptor.isSymbolIcon else { return .file(stamp: iconStamp) }
-        return .symbol(symbolName ?? kindSymbol)
-    }
-
-    private var kindSymbol: String {
         switch kind {
-        case .quicklink: return Quicklink.sfSymbol
-        case .snippet: return "text.quote"
-        case .customCommand: return CustomCommand.sfSymbol
-        case .command: return CommandCatalog.command(for: self)?.sfSymbol ?? "questionmark"
+        case .command:
+            guard let command = CommandCatalog.command(for: self) else { return .symbol("questionmark") }
+            return .tile(symbol: command.sfSymbol, tint: command.tint)
         case .quickAction:
-            return CommandCatalog.command(for: self)?.sfSymbol ?? CustomQuickAction.sfSymbol
-        case .systemAction: return SystemActionCatalog.action(forEntryID: id)?.sfSymbol ?? "questionmark"
+            guard let command = CommandCatalog.command(for: self) else {
+                return .tile(
+                    symbol: symbolName ?? CustomQuickAction.sfSymbol, tint: SettingsTab.quickActions.tint)
+            }
+            return .tile(symbol: command.sfSymbol, tint: command.tint)
+        case .systemAction:
+            guard let action = SystemActionCatalog.action(forEntryID: id) else {
+                return .symbol("questionmark")
+            }
+            return .tile(symbol: action.sfSymbol, tint: action.tint)
         case .windowCommand:
-            return WindowCommandCatalog.command(forEntryID: id)?.sfSymbol
-                ?? CustomWindowSize.sfSymbol
-        case .windowLayout: return WindowLayout.sfSymbol
-        case .meeting: return "video.fill"
-        case .application, .systemSettings, .appleShortcut, .extensionCommand: return "questionmark"
+            let symbol =
+                WindowCommandCatalog.command(forEntryID: id)?.sfSymbol ?? CustomWindowSize.sfSymbol
+            return .tile(symbol: symbol, tint: SettingsTab.windowManagement.tint)
+        case .windowLayout:
+            return .tile(
+                symbol: symbolName ?? WindowLayout.sfSymbol, tint: SettingsTab.windowManagement.tint)
+        case .windowRoom: return .tile(symbol: Room.sfSymbol, tint: SettingsTab.windowManagement.tint)
+        case .quicklink:
+            return .tile(symbol: symbolName ?? Quicklink.sfSymbol, tint: SettingsTab.quicklinks.tint)
+        case .snippet: return .tile(symbol: "text.quote", tint: SettingsTab.snippets.tint)
+        case .customCommand:
+            return .tile(symbol: symbolName ?? CustomCommand.sfSymbol, tint: SettingsTab.commands.tint)
+        case .meeting: return .tile(symbol: symbolName ?? "video.fill", tint: SettingsTab.calendar.tint)
+        case .application, .systemSettings, .appleShortcut, .extensionCommand:
+            return .symbol(symbolName ?? "questionmark")
         }
     }
 
@@ -233,12 +238,25 @@ struct AppEntry: Identifiable, Hashable, Sendable {
 }
 
 extension AppEntry {
-    /// The one row a layout draws, wherever it is offered from.
     init(_ layout: WindowLayout) {
         self.init(
             id: layout.entryID, name: layout.name,
             url: URL(string: "tinycast://window-layout/" + layout.id.uuidString)!,
             bundleID: nil, kind: .windowLayout, symbolName: layout.iconSymbol)
+    }
+
+    init(_ room: Room) {
+        self.init(
+            id: room.entryID, name: room.name,
+            url: URL(string: "tinycast://window-room/" + room.id.uuidString)!,
+            bundleID: nil, kind: .windowRoom)
+    }
+
+    init(_ command: WindowCommand) {
+        self.init(
+            id: command.entryID, name: command.name,
+            url: URL(string: "tinycast://window-command/" + command.id.rawValue)!,
+            bundleID: nil, kind: .windowCommand, alternateTitles: [command.englishName])
     }
 
     /// A custom size shares the window commands' kind and section, as custom Quick Actions do.
@@ -249,7 +267,6 @@ extension AppEntry {
             bundleID: nil, kind: .windowCommand)
     }
 
-    /// The one row a custom Quick Action draws, wherever it is offered from.
     init(_ action: CustomQuickAction) {
         self.init(
             id: action.entryID, name: action.name,
@@ -257,7 +274,6 @@ extension AppEntry {
             bundleID: nil, kind: .quickAction, symbolName: action.iconSymbol)
     }
 
-    /// The one row a custom command draws, wherever it is offered from.
     init(_ command: CustomCommand) {
         self.init(
             id: command.entryID, name: command.name,
@@ -265,7 +281,6 @@ extension AppEntry {
             bundleID: nil, kind: .customCommand, symbolName: command.iconSymbol)
     }
 
-    /// The one row a quicklink draws, wherever it is offered from.
     init(_ quicklink: Quicklink) {
         self.init(
             id: quicklink.entryID, name: quicklink.name,
@@ -284,15 +299,38 @@ extension AppEntry {
 }
 
 extension AppEntry.Kind {
-    /// The descriptors' own words, lowercased once, so a keystroke costs a lookup and not a scan.
-    private static let byCategoryName: [String: AppEntry.Kind] = allCases.reduce(into: [:]) {
-        $0[$1.descriptor.sectionTitle.lowercased()] = $1
-        $0[$1.descriptor.label.lowercased()] = $1
+    private static let byCategoryName: [String: AppEntry.Kind] = {
+        func table(_ names: (AppEntry.Kind) -> [String]) -> [String: AppEntry.Kind] {
+            allCases.reduce(into: [:]) { table, kind in
+                for name in names(kind) { table[FuzzyMatch.normalized(name)] = kind }
+            }
+        }
+        // English wins a clash, so a translation never takes a word English already answers.
+        return table(\.localizedCategoryNames).merging(table(\.englishCategoryNames)) { $1 }
+    }()
+
+    private static let categoryNames = allCases.map { kind in
+        let english = kind.englishCategoryNames
+        let names = english + kind.localizedCategoryNames.filter { !english.contains($0) }
+        return (kind, names.map(FuzzyMatch.Candidate.init))
     }
 
-    /// The category a query names outright. Exact only — a prefix would take a word from an entry.
-    static func named(by query: String) -> AppEntry.Kind? {
-        byCategoryName[query.trimmingCharacters(in: .whitespaces).lowercased()]
+    private var englishCategoryNames: [String] { [descriptor.sectionTitle.key, descriptor.label.key] }
+
+    private var localizedCategoryNames: [String] {
+        [descriptor.sectionTitle, descriptor.label].map { $0.resolved() }
+    }
+
+    static func named(by query: LauncherOrder.CategoryQuery) -> AppEntry.Kind? {
+        byCategoryName[query.name]
+    }
+
+    static func matching(by query: LauncherOrder.CategoryQuery) -> Set<AppEntry.Kind> {
+        if let kind = named(by: query) { return [kind] }
+        return Set(
+            categoryNames.compactMap { kind, names in
+                names.contains(where: query.matches) ? kind : nil
+            })
     }
 }
 
@@ -300,29 +338,41 @@ extension AppEntry.Kind {
 @Observable
 final class AppIndex {
     private(set) var apps: [AppEntry] = []
+    private var searchEntries: [AppEntry] = []
 
     private var snippetEntries: [AppEntry] = []
 
+    /// The launcher's rows in order, with the size of each leading section at their head.
+    struct Results: Equatable {
+        var entries: [AppEntry] = []
+        var favoriteCount = 0
+        var meetingCount = 0
+        var suggestionCount = 0
+        var matchCount = 0
+    }
+
     private struct MatchKey: Equatable {
         let query: String
+        let limit: Int
         let entriesRevision: Int
         let rankingRevision: Int
         let aliasRevision: Int
+        let sensitivity: SearchSensitivity
     }
 
     private struct ResultsKey: Equatable {
-        let query: String
-        let entriesRevision: Int
-        let rankingRevision: Int
-        let aliasRevision: Int
+        let match: MatchKey
         let visibilityRevision: Int
         let favoritesRevision: Int
+        let hotKeysRevision: Int
+        let showsSuggestions: Bool
+        /// Suggestions and usage order age with the clock, which no revision tracks.
+        let minute: Int
     }
 
     /// Repeated renders for the same query reuse the ranking instead of re-matching every frame.
-    @ObservationIgnored private var matchMemo = Memo<MatchKey, [AppEntry]>()
-    @ObservationIgnored private var resultsMemo = Memo<ResultsKey, [AppEntry]>()
-    /// Bumped whenever `apps` changes, so both memos above name the entry set they were built from.
+    @ObservationIgnored private var matchMemo = Memo<MatchKey, Results>()
+    @ObservationIgnored private var resultsMemo = Memo<ResultsKey, Results>()
     private var entriesRevision = 0
 
     private static let systemActionEntries: [AppEntry] = SystemActionCatalog.all
@@ -330,17 +380,12 @@ final class AppIndex {
             AppEntry(
                 id: command.entryID, name: command.name,
                 url: URL(string: "tinycast://system-action/" + command.id.rawValue)!,
-                bundleID: nil, kind: .systemAction)
+                bundleID: nil, kind: .systemAction, alternateTitles: [command.englishName])
         }
         .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 
     private static let allWindowCommandEntries: [AppEntry] = WindowCommandCatalog.all
-        .map { command in
-            AppEntry(
-                id: command.entryID, name: command.name,
-                url: URL(string: "tinycast://window-command/" + command.id.rawValue)!,
-                bundleID: nil, kind: .windowCommand)
-        }
+        .map(AppEntry.init)
         .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 
     private var discoveredEntries: [AppEntry] = []
@@ -348,15 +393,16 @@ final class AppIndex {
     private var windowCommandEntries: [AppEntry] = []
     private var customWindowSizeEntries: [AppEntry] = []
     private var windowLayoutEntries: [AppEntry] = []
+    private var windowRoomEntries: [AppEntry] = []
     private var quicklinkEntries: [AppEntry] = []
     private var appleShortcutEntries: [AppEntry] = []
     private var customQuickActionEntries: [AppEntry] = []
     private var extensionEntries: [AppEntry] = []
     private var meetingEntries: [AppEntry] = []
     /// The catalog's commands a disabled feature hides; the Commands slice is recomputed from it.
-    private var hiddenCommands: Set<CommandID> = []
+    private(set) var hiddenCommands: Set<CommandID> = []
     /// Kept out of launcher search by a "Show in launcher" switch, yet still runnable by shortcut.
-    private var unlistedCommands: Set<CommandID> = []
+    private(set) var unlistedCommands: Set<CommandID> = []
     private var nameCache = BundleNameCache()
     private var paneCache: SettingsPaneScanner.Cache?
     private var isRefreshing = false
@@ -364,14 +410,20 @@ final class AppIndex {
     private var refreshPending = false
     private let ranking: LauncherRankingStore
     private let aliases: AliasStore
+    private let systemLanguages: () -> [String]
     private var settings: AppSettings?
+    /// Fires after every scan, even unchanged: LaunchServices can trail a deletion by seconds.
+    @ObservationIgnored var onScan: (() -> Void)?
 
-    init(ranking: LauncherRankingStore, aliases: AliasStore) {
+    init(
+        ranking: LauncherRankingStore, aliases: AliasStore,
+        systemLanguages: @escaping () -> [String] = { SystemLanguages.preferred }
+    ) {
         self.ranking = ranking
         self.aliases = aliases
+        self.systemLanguages = systemLanguages
     }
 
-    /// The always-relevant built-ins, plus whatever a disabled feature has not hidden.
     private var commandEntries: [AppEntry] {
         visibleCatalogEntries.filter { $0.kind == .command }
     }
@@ -387,16 +439,22 @@ final class AppIndex {
         }
     }
 
-    /// Whether the feature behind a command is on, which is what its shortcut has to obey too.
     func isCommandEnabled(_ command: CommandID) -> Bool {
         !hiddenCommands.contains(command)
     }
 
-    /// A feature's commands leave the Commands slice when it is off; `visible` restores them.
     func setCommandsVisible(_ commands: Set<CommandID>, _ visible: Bool) {
         let updated = visible ? hiddenCommands.subtracting(commands) : hiddenCommands.union(commands)
         guard updated != hiddenCommands else { return }
         hiddenCommands = updated
+        publishEntries()
+    }
+
+    /// Settings' process starts no feature, so it takes the main app's verdicts whole.
+    func adoptCommands(hidden: Set<CommandID>, unlisted: Set<CommandID>) {
+        guard hidden != hiddenCommands || unlisted != unlistedCommands else { return }
+        hiddenCommands = hidden
+        unlistedCommands = unlisted
         publishEntries()
     }
 
@@ -410,7 +468,7 @@ final class AppIndex {
 
     /// Replaces the command slice without rescanning, so Settings edits land at once.
     func setCustomCommands(_ commands: [CustomCommand]) {
-        let entries = commands.filter(\.isEnabled).map(AppEntry.init)
+        let entries = commands.filter { $0.isEnabled && $0.showsInRootSearch }.map(AppEntry.init)
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         guard entries != customCommandEntries else { return }
         customCommandEntries = entries
@@ -451,14 +509,12 @@ final class AppIndex {
         publishEntries()
     }
 
-    /// Called by `ExtensionManager` when the installed set or a chosen appearance changes.
     func setExtensionCommands(_ entries: [AppEntry]) {
         guard entries != extensionEntries else { return }
         extensionEntries = entries
         publishEntries()
     }
 
-    /// Shows or hides the window-command slice; the catalog itself is static.
     func setWindowCommandsVisible(_ visible: Bool) {
         let entries = visible ? Self.allWindowCommandEntries : []
         guard entries != windowCommandEntries else { return }
@@ -482,18 +538,26 @@ final class AppIndex {
         publishEntries()
     }
 
+    /// Replaces the room slice, which publishes between the layouts and the window commands.
+    func setWindowRooms(_ rooms: [Room]) {
+        let entries = rooms.sorted(by: Room.precedes).map(AppEntry.init)
+        guard entries != windowRoomEntries else { return }
+        windowRoomEntries = entries
+        publishEntries()
+    }
+
     func updateSnippets(_ records: [StoredSnippet]) {
         let entries =
             records
             .filter { $0.snippet.isEnabled }
             .map { record in
                 AppEntry(
-                    id: "snippet:\(record.id)",
+                    id: record.entryID,
                     name: record.snippet.name,
                     url: record.fileURL,
                     bundleID: nil,
                     kind: .snippet,
-                    matchAliases: [record.snippet.keyword].compactMap { $0 })
+                    alternateTitles: [record.snippet.keyword].compactMap { $0 })
             }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         guard entries != snippetEntries else { return }
@@ -532,7 +596,7 @@ final class AppIndex {
             refreshPending = false
             let scopes = settings?.searchScopes ?? SearchScopes.defaults
             let reusingPanes = paneCache
-            let languages = BundleLocalization.indexedLanguages(Locale.preferredLanguages)
+            let languages = BundleLocalization.indexedLanguages(systemLanguages())
             let reusing = BundleNameCache(reusing: nameCache, languages: languages)
             let (found, cache, panes) = await Task.detached(priority: .utility) {
                 AppIndex.scan(
@@ -544,6 +608,13 @@ final class AppIndex {
             discoveredEntries = found
             publishEntries()
         } while refreshPending
+        onScan?()
+    }
+
+    /// Out of the index *and* unknown to LaunchServices, so dropping a search scope isn't a delete.
+    func isUninstalled(bundleID: String) -> Bool {
+        !discoveredEntries.contains { $0.kind == .application && $0.bundleID == bundleID }
+            && NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) == nil
     }
 
     nonisolated private static func scan(
@@ -553,37 +624,62 @@ final class AppIndex {
         Signposts.interval("AppIndex.scan") {
             var cache = cache
             var indexByBundleID: [String: Int] = [:]
+            var paths = Set<String>()
             var result: [AppEntry] = []
             for url in SearchScopes.appBundles(in: scopes) {
+                let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+                guard paths.insert(path).inserted else { continue }
                 let bundle = Bundle(url: url)
                 let bundleID = bundle?.bundleIdentifier
                 let fileName = EntryNaming.strippingAppExtension(url.lastPathComponent)
-                // Dedup by bundle id; the first scope wins, but a renamed copy lends its name.
-                if let bundleID, let first = indexByBundleID[bundleID] {
-                    result[first].addStrongName(fileName)
-                    continue
-                }
-
                 // Finder's rule: LaunchServices ignores a display name the file name contradicts.
                 let names = cache.names(
                     for: url, base: fileName, developmentRegion: bundle?.developmentLocalization)
-                let name = names.localized.first ?? fileName
-                let executable =
-                    bundle?.object(forInfoDictionaryKey: "CFBundleExecutable") as? String
+                // Raw: a localized strings file can swap this array for a plain name.
+                let alternates = bundle?.infoDictionary?["CFBundleAlternateNames"] as? [String] ?? []
+                let declared = (bundle?.infoDictionary).flatMap(AppDisplayName.inInfo)
                 var entry = AppEntry(
-                    id: url.path, name: name, url: url, bundleID: bundleID,
+                    id: path, name: names.first ?? fileName, url: url, bundleID: bundleID,
                     kind: .application,
-                    alternateNames: Array(names.localized.dropFirst()) + names.alternates,
-                    executableName: executable, iconStamp: FileIconStamp.value(for: url))
-                entry.addStrongName(fileName)
-                // Still searchable, never the label: `code` must keep finding Visual Studio Code.
-                if let declared = bundle?.installedAppName { entry.addStrongName(declared) }
-                if let bundleID { indexByBundleID[bundleID] = result.count }
+                    subtitle: AppDisplayName.named(bundle?.infoDictionary?["CFBundleShortVersionString"]),
+                    alternateTitles: Array(names.dropFirst()) + alternates,
+                    keywords: declared.map { [$0] } ?? [], iconStamp: FileIconStamp.value(for: url),
+                    installedAt: try? url.resourceValues(forKeys: [.addedToDirectoryDateKey])
+                        .addedToDirectoryDate)
+                entry.addAlternateTitle(fileName)
+                if let bundleID {
+                    if let first = indexByBundleID[bundleID] {
+                        entry.primaryInstallationID = result[first].id
+                        result[first].primaryInstallationID = result[first].id
+                    } else {
+                        indexByBundleID[bundleID] = result.count
+                    }
+                }
                 result.append(entry)
             }
-            // Slice order is section order, so the flat selection maps 1:1 onto rows.
+            let byName = Dictionary(grouping: result.indices) { FuzzyMatch.normalized(result[$0].name) }
+            for group in byName.values {
+                let byVersion = Dictionary(grouping: group) { result[$0].subtitle ?? "" }
+                for index in group {
+                    guard group.count > 1 || result[index].primaryInstallationID != nil else {
+                        result[index].subtitle = nil
+                        continue
+                    }
+                    if result[index].subtitle == nil
+                        || (byVersion[result[index].subtitle ?? ""]?.count ?? 0) > 1
+                    {
+                        let folder = SearchScopes.abbreviate(
+                            result[index].url.deletingLastPathComponent().path)
+                        result[index].subtitle = [result[index].subtitle, folder].compactMap { $0 }
+                            .joined(separator: " · ")
+                    }
+                }
+            }
             let apps = result.sorted {
-                $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+                let byName = $0.name.localizedCaseInsensitiveCompare($1.name)
+                if byName != .orderedSame { return byName == .orderedAscending }
+                if $0.isPrimaryInstallation != $1.isPrimaryInstallation { return $0.isPrimaryInstallation }
+                return $0.id < $1.id
             }
             // Settings panes are `.appex` bundles, which carry no Spotlight alternate names.
             let (panes, panesCache) = SettingsPaneScanner.scan(languages: languages, cache: paneCache)
@@ -592,11 +688,10 @@ final class AppIndex {
         }
     }
 
-    /// The searchable form of every name an entry carries. `scan` names the app slice itself.
     nonisolated private static func named(_ entries: [AppEntry]) -> [AppEntry] {
         entries.map { entry in
             var entry = entry
-            entry.buildAliases()
+            entry.buildSearchProfile()
             return entry
         }
     }
@@ -607,63 +702,154 @@ final class AppIndex {
             Self.named(meetingEntries) + discoveredEntries
             + Self.named(
                 extensionEntries + quicklinkEntries + appleShortcutEntries + snippetEntries
-                    + Self.systemActionEntries + windowLayoutEntries + windowCommandEntries
+                    + Self.systemActionEntries + windowLayoutEntries + windowRoomEntries
+                    + windowCommandEntries
                     + customWindowSizeEntries + customCommandEntries + quickActionEntries
                     + commandEntries)
-        guard updated != apps else { return }
-        apps = updated
+        guard updated != searchEntries else { return }
+        searchEntries = updated
+        apps = updated.filter(\.isPrimaryInstallation)
         entriesRevision &+= 1
     }
 
-    /// Ranked matches, or a whole category when the query names one. Empty returns the full list.
     func matches(_ query: String, limit: Int = 200) -> [AppEntry] {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        // The opening list stays alphabetical: a list that reorders as you use it is unscannable.
-        guard !q.isEmpty else { return apps }
-        let key = MatchKey(
-            query: q, entriesRevision: entriesRevision, rankingRevision: ranking.revision,
-            aliasRevision: aliases.revision)
-        return matchMemo.value(for: key) {
-            guard let kind = AppEntry.Kind.named(by: q) else { return rank(q, limit: limit) }
-            return categoryListing(kind, query: q)
+        let matched = searchResults(query, limit: limit).entries
+        guard matched.contains(where: { !$0.isPrimaryInstallation }) else { return matched }
+        let primary = Dictionary(uniqueKeysWithValues: apps.map { ($0.id, $0) })
+        var seen = Set<String>()
+        return matched.compactMap { entry in
+            let representative = entry.primaryInstallationID.flatMap { primary[$0] } ?? entry
+            return seen.insert(representative.id).inserted ? representative : nil
+        }
+    }
+
+    /// Ranked matches lead so Return still opens the best one; a started category only appends.
+    private func searchResults(_ query: String, limit: Int = 200) -> Results {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return Results(entries: searchEntries) }
+        return matchMemo.value(for: matchKey(q, limit: limit)) {
+            let category = LauncherOrder.CategoryQuery(q)
+            if let kind = AppEntry.Kind.named(by: category) {
+                return Results(entries: categoryListing(kind, query: category.name))
+            }
+            let ranked = rank(q, limit: limit)
+            let listed = categoryRemainder(AppEntry.Kind.matching(by: category), excluding: ranked)
+            return Results(entries: ranked + listed, matchCount: ranked.count)
         }
     }
 
     /// Slice order is section order, so filtering keeps sections and selection aligned.
     private func categoryListing(_ kind: AppEntry.Kind, query: String) -> [AppEntry] {
-        apps.filter { $0.kind == kind || FuzzyMatch.normalized($0.name) == FuzzyMatch.normalized(query) }
+        let listed = searchEntries.filter {
+            $0.kind == kind || FuzzyMatch.normalized($0.name) == query
+        }
+        return byUsage(listed, usage: ranking.snapshot())
     }
 
-    /// The launcher's ordered list: ranked matches minus hidden entries, favorites pinned first.
-    func orderedResults(
-        query: String, visibility: VisibilityStore, favorites: FavoritesStore
+    private func categoryRemainder(
+        _ kinds: Set<AppEntry.Kind>, excluding ranked: [AppEntry]
     ) -> [AppEntry] {
-        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !kinds.isEmpty else { return [] }
+        let matched = Set(ranked.map(\.id))
+        let listed = searchEntries.filter { kinds.contains($0.kind) && !matched.contains($0.id) }
+        return byUsage(listed, usage: ranking.snapshot())
+    }
+
+    func orderedResults(
+        query: String, visibility: VisibilityStore, favorites: FavoritesStore, hotKeys: HotKeyManager
+    ) -> Results {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let showsSuggestions = settings?.launcherShowsSuggestions ?? true
+        let usage = ranking.snapshot()
         let key = ResultsKey(
-            query: q, entriesRevision: entriesRevision, rankingRevision: ranking.revision,
-            aliasRevision: aliases.revision, visibilityRevision: visibility.revision,
-            favoritesRevision: favorites.revision)
+            match: matchKey(q, limit: 200), visibilityRevision: visibility.revision,
+            favoritesRevision: favorites.revision, hotKeysRevision: hotKeys.revision,
+            showsSuggestions: showsSuggestions, minute: Int(usage.now.timeIntervalSince1970 / 60))
         return resultsMemo.value(for: key) {
             // Filtering stays downstream of `matches` so that memo is never keyed on hidden state.
-            let base = matches(q).filter(visibility.isVisible)
-            guard q.isEmpty, !favorites.keys.isEmpty else { return base }
-            let split = favorites.ordered(base)
-            return split.favorites + split.rest
+            let matched = searchResults(q)
+            let visible = matched.entries.filter(visibility.isVisible)
+            guard q.isEmpty else {
+                let matchCount = matched.entries.prefix(matched.matchCount).count(where: visibility.isVisible)
+                return Results(entries: visible, matchCount: matchCount)
+            }
+            let split = favorites.ordered(visible.filter(\.isPrimaryInstallation))
+            let suggested =
+                showsSuggestions ? suggestions(from: split.rest, usage: usage, hotKeys: hotKeys) : []
+            let shown = Set((split.favorites + suggested).map(\.id))
+            let rest = byUsage(visible.filter { !shown.contains($0.id) }, usage: usage)
+            // Above Suggestions: a meeting is worth opening only until it ends.
+            let meetings = rest.filter { $0.kind == .meeting }
+            return Results(
+                entries: split.favorites + meetings + suggested + rest.filter { $0.kind != .meeting },
+                favoriteCount: split.favorites.count, meetingCount: meetings.count,
+                suggestionCount: suggested.count)
         }
+    }
+
+    private var sensitivity: SearchSensitivity { settings?.rootSearchSensitivity ?? .default }
+
+    private func matchKey(_ query: String, limit: Int) -> MatchKey {
+        MatchKey(
+            query: query, limit: limit, entriesRevision: entriesRevision, rankingRevision: ranking.revision,
+            aliasRevision: aliases.revision, sensitivity: sensitivity)
     }
 
     private func rank(_ q: String, limit: Int) -> [AppEntry] {
         Signposts.interval("AppIndex.rank") {
-            let learned = ranking.usage(query: q)
+            let usage = ranking.snapshot()
             return LauncherOrder.ranked(
-                apps, query: FuzzyMatch.Query(q), limit: limit,
-                fields: { app in
-                    guard let alias = self.aliases.alias(for: app.preferenceKey) else {
-                        return SearchFields(app.aliases)
-                    }
-                    return SearchFields(app.aliases + [.userAlias(alias)])
-                },
-                usage: { learned[$0.preferenceKey] ?? 0 }, name: \.name)
+                searchEntries, query: LauncherOrder.Query(q), sensitivity: sensitivity, limit: limit,
+                profile: \.search, signals: { self.signals(for: $0, usage: usage) })
         }
+    }
+
+    private func byUsage(_ entries: [AppEntry], usage: LauncherRankingStore.Snapshot) -> [AppEntry] {
+        var ordered: [AppEntry] = []
+        ordered.reserveCapacity(entries.count)
+        var start = entries.startIndex
+        while start < entries.endIndex {
+            let kind = entries[start].kind
+            let end = entries[start...].firstIndex { $0.kind != kind } ?? entries.endIndex
+            if kind == .meeting {
+                ordered.append(contentsOf: entries[start..<end])
+            } else {
+                ordered += LauncherOrder.byUsage(
+                    Array(entries[start..<end]), signals: { self.signals(for: $0, usage: usage) })
+            }
+            start = end
+        }
+        return ordered
+    }
+
+    /// Meetings keep their own card, AI is never pushed, and Tinycast opening itself goes nowhere.
+    private func suggestions(
+        from entries: [AppEntry], usage: LauncherRankingStore.Snapshot, hotKeys: HotKeyManager
+    ) -> [AppEntry] {
+        let eligible = entries.filter {
+            $0.kind != .meeting && $0.settingsOwner != .ai
+                && !($0.bundleID?.hasPrefix(Self.ownBundlePrefix) ?? false)
+        }
+        return LauncherSuggestions.select(from: eligible, now: usage.now) { entry in
+            // `hotKeyAction` is nil for an extension command, whose shortcut is keyed by entry ID.
+            let action: HotKeyAction? =
+                entry.kind == .extensionCommand ? .extensionCommand(entryID: entry.id) : entry.hotKeyAction
+            return LauncherSuggestions.Traits(
+                signals: signals(for: entry, usage: usage), installedAt: entry.installedAt,
+                hasHotKey: action.flatMap(hotKeys.binding(for:)) != nil,
+                priority: CommandCatalog.command(for: entry)?.suggestionPriority)
+        }
+    }
+
+    private static let ownBundlePrefix = "com.abueammar.tinycast"
+
+    private func signals(
+        for entry: AppEntry, usage: LauncherRankingStore.Snapshot
+    ) -> LauncherOrder.Signals {
+        LauncherOrder.Signals(
+            alias: aliases.alias(for: entry.preferenceKey).map { SearchText($0, transliterated: false) },
+            usage: usage.usage(for: entry.preferenceKey),
+            priority: entry.kind.descriptor.rankPriority, title: entry.name,
+            boostedTerms: CommandCatalog.command(for: entry)?.boostedTerms ?? [])
     }
 }

@@ -4,15 +4,28 @@ import Foundation
 @MainActor
 @Observable
 final class AliasStore {
-    private let defaults = UserDefaults.standard
-    private let defaultsKey = "launcherAliases"
+    private static let defaultsKey = "launcherAliases"
+    private let defaults: UserDefaults
 
     private(set) var aliases: [String: String]
     /// AppIndex includes this in its result key, invalidating a ranking when an alias changes.
     private(set) var revision = 0
 
-    init() {
-        aliases = defaults.dictionary(forKey: defaultsKey) as? [String: String] ?? [:]
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        aliases = Self.stored(in: defaults)
+    }
+
+    /// Adopts what another process stored, without writing it back.
+    func reload() {
+        let stored = Self.stored(in: defaults)
+        guard stored != aliases else { return }
+        aliases = stored
+        revision &+= 1
+    }
+
+    private static func stored(in defaults: UserDefaults) -> [String: String] {
+        defaults.dictionary(forKey: defaultsKey) as? [String: String] ?? [:]
     }
 
     func alias(for entryKey: String) -> String? { aliases[entryKey] }
@@ -23,7 +36,7 @@ final class AliasStore {
         guard aliases[entryKey] != value else { return }
         aliases[entryKey] = value
         revision &+= 1
-        defaults.set(aliases, forKey: defaultsKey)
+        defaults.set(aliases, forKey: Self.defaultsKey)
     }
 
     func removeKeys(_ keys: Set<String>) {
@@ -31,14 +44,13 @@ final class AliasStore {
         guard remaining.count != aliases.count else { return }
         aliases = remaining
         revision &+= 1
-        defaults.set(aliases, forKey: defaultsKey)
+        defaults.set(aliases, forKey: Self.defaultsKey)
     }
 
-    /// Replace the whole table at once (used when importing a settings backup).
     func replace(_ new: [String: String]) {
         // An import obeys the same rule as typing: blank means none, or it lands unclearable.
         aliases = new.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         revision &+= 1
-        defaults.set(aliases, forKey: defaultsKey)
+        defaults.set(aliases, forKey: Self.defaultsKey)
     }
 }

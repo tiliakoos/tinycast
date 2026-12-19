@@ -14,7 +14,6 @@ struct MeasuredSize: Hashable, Sendable {
     }
 }
 
-/// One item an uninstall would trash: the bundle itself, or a leftover attributed to it.
 struct UninstallCandidate: Identifiable, Hashable, Sendable {
     /// Standardized, and what `UninstallSelection` stores.
     let path: String
@@ -43,10 +42,6 @@ struct UninstallPlan: Equatable, Sendable {
     var removableIDs: Set<UninstallCandidate.ID> {
         Set(candidates.lazy.filter { !$0.isLocked }.map(\.id))
     }
-
-    var lockedCount: Int { candidates.count { $0.isLocked } }
-
-    var totalBytes: Int64 { candidates.reduce(0) { $0 + ($1.size?.bytes ?? 0) } }
 
     /// Everything removable, name matches included: exact, confined, and undoable.
     var defaultSelection: UninstallSelection {

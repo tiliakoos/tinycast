@@ -21,20 +21,22 @@ protocol ExtensionRuntimeDelegate: AnyObject {
 
 /// The one `JSContext` a command runs in; every touch is on `queue`, only values cross.
 final class ExtensionRuntime: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "com.tinycast.extensions.js", qos: .userInitiated)
+    private let queue: DispatchQueue
     private var context: JSContext?
     private var timers: [String: DispatchSourceTimer] = [:]
+    private var hostTasks: [String: Task<Void, Never>] = [:]
+    private var generation = UUID()
+    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private let nodeShims = ExtensionNodeShims()
 
     /// Set once at startup; read on the JS queue, so it is written before the runtime ever boots.
     private nonisolated(unsafe) weak var delegate: ExtensionRuntimeDelegate?
     private let hostAPI: ExtensionHostAPI
-    private let runtimeOverride: URL?
 
-    /// `runtimeURL` overrides the bundled runtime; only the harness passes it.
-    init(hostAPI: ExtensionHostAPI, runtimeURL: URL? = nil) {
+    init(hostAPI: ExtensionHostAPI, priority: DispatchQoS = .userInitiated) {
+        queue = DispatchQueue(
+            label: "com.tinycast.extensions.js", qos: priority, autoreleaseFrequency: .workItem)
         self.hostAPI = hostAPI
-        self.runtimeOverride = runtimeURL
     }
 
     @MainActor
@@ -51,9 +53,9 @@ final class ExtensionRuntime: @unchecked Sendable {
         var errorDescription: String? {
             switch self {
             case .runtimeResourceMissing:
-                return "RaycastRuntime.generated.js is missing from the app bundle."
+                return String(localized: "RaycastRuntime.generated.js is missing from the app bundle.")
             case .bootFailed(let message):
-                return "The extension runtime failed to start: \(message)"
+                return String(localized: "The extension runtime failed to start: \(message)")
             }
         }
     }
@@ -75,8 +77,7 @@ final class ExtensionRuntime: @unchecked Sendable {
     private func bootOnQueue(config: ExtensionBootConfig) throws {
         guard context == nil else { return }
         guard
-            let url = runtimeOverride
-                ?? Bundle.main.url(forResource: "RaycastRuntime.generated", withExtension: "js"),
+            let url = Bundle.main.url(forResource: "RaycastRuntime.generated", withExtension: "js"),
             let source = try? String(contentsOf: url, encoding: .utf8)
         else { throw RuntimeError.runtimeResourceMissing }
 
@@ -114,16 +115,16 @@ final class ExtensionRuntime: @unchecked Sendable {
                 "start",
                 withArguments: [
                     session, code, file.path, file.deletingLastPathComponent().path,
-                    mode.runtimeName, payload
+                    mode.rawValue, payload
                 ])
         }
     }
 
     /// Pre-encoded: `[Any]` isn't Sendable, so only the JSON string crosses onto the queue.
-    func dispatch(session: String, handler: String, payload: String) async {
+    func dispatch(session: String, handler: String, payload: String, completesSession: Bool = false) async {
         await onQueue { context in
             _ = context.objectForKeyedSubscript("__tinycast")?
-                .invokeMethod("dispatch", withArguments: [session, handler, payload])
+                .invokeMethod("dispatch", withArguments: [session, handler, payload, completesSession])
         }
     }
 
@@ -194,19 +195,19 @@ final class ExtensionRuntime: @unchecked Sendable {
         let fieldCommand: @convention(block) (String, String) -> Void = { _, _ in
             // Field focus requests have no native target yet; the palette focuses the first field.
         }
-        let invoke: @convention(block) (String, String, String, String) -> Void = {
-            [weak self] callId, api, method, argsJSON in
-            self?.invokeAsync(callId: callId, api: api, method: method, argsJSON: argsJSON)
-        }
-        let invokeSync: @convention(block) (String, String, String) -> String = {
-            [weak self] api, method, argsJSON in
-            guard let self else { return #"{"ok":false,"error":"runtime gone"}"# }
-            return self.nodeShims.perform(api: api, method: method, argsJSON: argsJSON)
-        }
-        let startTimer: @convention(block) (String, Double, Bool) -> Void = {
-            [weak self] id, milliseconds, repeats in
-            self?.startTimer(id: id, milliseconds: milliseconds, repeats: repeats)
-        }
+        let invoke: @convention(block) (String, String, String, String) -> Void =
+            { [weak self] callId, api, method, argsJSON in
+                self?.invokeAsync(callId: callId, api: api, method: method, argsJSON: argsJSON)
+            }
+        let invokeSync: @convention(block) (String, String, String) -> String =
+            { [weak self] api, method, argsJSON in
+                guard let self else { return #"{"ok":false,"error":"runtime gone"}"# }
+                return self.nodeShims.perform(api: api, method: method, argsJSON: argsJSON)
+            }
+        let startTimer: @convention(block) (String, Double, Bool) -> Void =
+            { [weak self] id, milliseconds, repeats in
+                self?.startTimer(id: id, milliseconds: milliseconds, repeats: repeats)
+            }
         let clearTimer: @convention(block) (String) -> Void = { [weak self] id in
             self?.clearTimer(id: id)
         }
@@ -238,24 +239,50 @@ final class ExtensionRuntime: @unchecked Sendable {
         // Decode to `RenderValue` here so only `Sendable` values reach the main actor.
         let arguments = RenderValue.arguments(from: argsJSON)
         let hostAPI = self.hostAPI
-        Task { @MainActor in
+        let generation = self.generation
+        hostTasks[callId] = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
             do {
                 let json = try await hostAPI.perform(
                     api: api, method: method, arguments: arguments)
-                await self.settle(callId: callId, ok: true, payload: json)
+                await self?.settle(callId: callId, generation: generation, ok: true, payload: json)
             } catch {
-                await self.settle(
-                    callId: callId, ok: false,
+                await self?.settle(
+                    callId: callId, generation: generation, ok: false,
                     payload: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
             }
         }
     }
 
-    private func settle(callId: String, ok: Bool, payload: String) async {
-        await onQueue { context in
-            _ = context.objectForKeyedSubscript("__tinycast")?
-                .invokeMethod("settle", withArguments: [callId, ok, payload])
+    private func settle(callId: String, generation: UUID, ok: Bool, payload: String) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async {
+                defer { continuation.resume() }
+                guard generation == self.generation else { return }
+                self.hostTasks[callId] = nil
+                _ = self.context?.objectForKeyedSubscript("__tinycast")?
+                    .invokeMethod("settle", withArguments: [callId, ok, payload])
+                if self.hostTasks.isEmpty { self.resumeIdleWaiters() }
+            }
         }
+    }
+
+    func drainHostCalls() async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                if self.hostTasks.isEmpty {
+                    continuation.resume()
+                } else {
+                    self.idleWaiters.append(continuation)
+                }
+            }
+        }
+    }
+
+    private func resumeIdleWaiters() {
+        let waiters = idleWaiters
+        idleWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
     }
 
     private func deliverRender(session: String, json: String) {
@@ -306,6 +333,10 @@ final class ExtensionRuntime: @unchecked Sendable {
         queue.async {
             for timer in self.timers.values { timer.cancel() }
             self.timers.removeAll()
+            for task in self.hostTasks.values { task.cancel() }
+            self.hostTasks.removeAll()
+            self.resumeIdleWaiters()
+            self.generation = UUID()
             self.context = nil
             self.nodeShims.closeFiles()
         }

@@ -3,6 +3,8 @@ import SwiftUI
 
 struct BackupSettingsView: View {
     @Environment(AppCore.self) private var core
+    @Environment(SettingsNavigationState.self) private var navigation
+    @Environment(MainAppLink.self) private var mainApp
     private var runningApps: RunningAppsMonitor { core.runningApps }
     @State private var raycastFile: URL?
     @State private var passphrase = ""
@@ -14,11 +16,11 @@ struct BackupSettingsView: View {
     @State private var importSelection: Set<BackupCategory> = []
     @State private var exporting = false
     @State private var importingBackup = false
+    @State private var exportStatus: Status?
     @State private var backupStatus: Status?
     @State private var backupFile: URL?
-    @State private var openedManifest: BackupManifest?
-    /// Held between opening the file and applying it, so the extracted tree survives the picker.
-    @State private var openedStaging: BackupStaging?
+    @State private var preview: BackupPreview?
+    @State private var preparingBackup: Task<Void, Never>?
 
     private enum Status {
         case success(String)
@@ -29,15 +31,40 @@ struct BackupSettingsView: View {
         runningApps.runningBundleIDs.contains(where: BackupActions.isRaycastBundleID)
     }
 
+    /// Turning it on may ask first, so the switch follows the setting rather than the click.
+    private var settingsFileSync: Binding<Bool> {
+        Binding(
+            get: { core.settings.settingsFileEnabled },
+            set: { enabled in
+                Task {
+                    guard let change = await BackupActions.settingsFileChange(enabling: enabled, core: core)
+                    else { return }
+                    mainApp.send(.setSettingsFile(change))
+                }
+            })
+    }
+
     private var raycastFileSubtitle: String {
         guard let name = raycastFile?.lastPathComponent else {
-            return "A .rayconfig file from Raycast 2.0 or later."
+            return String(localized: "A .rayconfig file from Raycast 2.0 or later.")
         }
-        return "\(name) — \(isRaycastExport ? "Raycast export" : "not a Raycast export")"
+        return isRaycastExport
+            ? String(localized: "\(name) — Raycast export")
+            : String(localized: "\(name) — not a Raycast export")
     }
 
     var body: some View {
         Form {
+            if let report = navigation.importReport {
+                Section {
+                    ImportReportView(report: report) { tab, target in
+                        navigation.select(tab, revealing: target)
+                    }
+                    Button("Done") { navigation.importReport = nil }
+                } header: {
+                    SettingsSectionHeader(.backupReport)
+                }
+            }
             Section {
                 LabeledContent {
                     if exporting {
@@ -50,19 +77,30 @@ struct BackupSettingsView: View {
                     Text("The ticked items, as one .tinycast file.")
                 }
                 BackupCategorySelection(selection: $exportSelection)
-                if let backupStatus { statusRow(backupStatus) }
+                if let exportStatus { statusRow(exportStatus) }
             } header: {
                 SettingsSectionHeader(.backupExport)
             }
 
             Section {
+                ForEach(BackupExclusion.allCases, id: \.self) { exclusion in
+                    SettingsInfoRow(
+                        title: exclusion.title, symbol: exclusion.symbol, tint: exclusion.tint,
+                        detail: exclusion.detail)
+                }
+            } header: {
+                SettingsSectionHeader(.backupNotIncluded)
+            }
+
+            Section {
                 LabeledContent {
                     Button("Choose…") { chooseBackupFile() }
+                        .disabled(importingBackup || preparingBackup != nil)
                 } label: {
                     SettingsRowTitle(.backupImport, "Backup File")
                     Text(backupFileSubtitle)
                 }
-                if let manifest = openedManifest {
+                if let manifest = preview?.manifest {
                     BackupCategorySelection(
                         selection: $importSelection, available: available(in: manifest))
                     LabeledContent {
@@ -76,20 +114,22 @@ struct BackupSettingsView: View {
                         Text("Import")
                     }
                 }
+                if let backupStatus { statusRow(backupStatus) }
             } header: {
                 SettingsSectionHeader(.backupImport)
             }
 
             Section {
                 LabeledContent {
-                    Button("Choose…") { chooseRaycastFile() }
+                    Button("Choose…") { chooseRaycastFile() }.disabled(importing)
                 } label: {
                     SettingsRowTitle(.backupImportFromRaycast, "Raycast Export")
                     Text(raycastFileSubtitle)
                 }
                 LabeledContent {
-                    SecureField(
-                        "Passphrase", text: $passphrase, prompt: Text("Export password")
+                    RevealableSecureField(
+                        title: String(localized: "Passphrase"), text: $passphrase,
+                        prompt: Text("Export password")
                     )
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
@@ -116,10 +156,31 @@ struct BackupSettingsView: View {
             } header: {
                 SettingsSectionHeader(.backupImportFromRaycast)
             }
+
+            Section {
+                Toggle(isOn: settingsFileSync) {
+                    SettingsRowTitle(.backupSettingsFile, "Sync settings file")
+                    Text(BackupActions.settingsFilePath)
+                }
+                if core.settings.settingsFileEnabled {
+                    LabeledContent {
+                        Button("Show in Finder", action: BackupActions.revealSettingsFile)
+                    } label: {
+                        Text("Settings changed here are written to the file, and edits to it apply here.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                SettingsSectionHeader(.backupSettingsFile)
+            }
         }
         .formStyle(.grouped)
         .settingsScrollTarget(.backup)
-        .onDisappear { if !importingBackup { discardStagedBackup() } }
+        .onDisappear {
+            preparingBackup?.cancel()
+            preparingBackup = nil
+            if !importingBackup { discardPreview() }
+        }
     }
 
     @ViewBuilder
@@ -157,9 +218,10 @@ struct BackupSettingsView: View {
 
     private var backupFileSubtitle: String {
         guard let name = backupFile?.lastPathComponent else {
-            return "A .tinycast file exported from Tinycast."
+            return String(localized: "A .tinycast file exported from Tinycast.")
         }
-        return openedManifest == nil ? "\(name) — couldn't be read" : name
+        if preparingBackup != nil { return name }
+        return preview == nil ? String(localized: "\(name) — couldn't be read") : name
     }
 
     private func available(in manifest: BackupManifest) -> [BackupCategory: Int] {
@@ -170,35 +232,36 @@ struct BackupSettingsView: View {
     }
 
     private func runExport() {
-        guard !exporting else { return }
+        guard !exporting,
+            let destination = BackupActions.chooseSaveLocation(named: "Tinycast", type: .tinycastBackup)
+        else { return }
         exporting = true
-        backupStatus = nil
+        exportStatus = nil
         let categories = exportSelection
         Task {
             defer { exporting = false }
             do {
-                let result = try await BackupActions.exportBackup(
-                    core: core, categories: categories)
-                backupStatus = .success(BackupActions.exportText(result))
+                let report = try await mainApp.runBackup(.export(destination, categories))
+                exportStatus = .success(report.message)
             } catch is CancellationError {
-                // The user closed the save panel; nothing to report.
             } catch {
-                backupStatus = .failure(error.localizedDescription)
+                exportStatus = .failure(error.localizedDescription)
             }
         }
     }
 
     private func chooseBackupFile() {
         guard let url = BackupActions.chooseBackupFile() else { return }
-        discardStagedBackup()
+        discardPreview()
         backupFile = url
         backupStatus = nil
-        Task {
+        preparingBackup = Task {
+            defer { if !Task.isCancelled { preparingBackup = nil } }
             do {
-                let (staging, manifest) = try await BackupActions.openBackup(at: url)
-                openedStaging = staging
-                openedManifest = manifest
-                importSelection = manifest.categories
+                let prepared = try await mainApp.prepareBackup(at: url)
+                preview = prepared
+                importSelection = prepared.manifest.categories
+            } catch is CancellationError {
             } catch {
                 backupStatus = .failure(error.localizedDescription)
             }
@@ -206,27 +269,35 @@ struct BackupSettingsView: View {
     }
 
     private func runBackupImport() {
-        guard let staging = openedStaging, !importingBackup, !importSelection.isEmpty else {
-            return
-        }
+        guard let preview, !importingBackup, !importSelection.isEmpty else { return }
+        backupStatus = nil
         importingBackup = true
         let categories = importSelection
         Task {
-            defer { importingBackup = false }
-            let summary = await BackupActions.applyBackup(
-                categories, from: staging, to: core)
-            // Staged files are adopted by the stores during apply, so the tree goes either way.
-            discardStagedBackup()
-            backupFile = nil
-            if let summary { backupStatus = .success(BackupActions.summaryText(summary)) }
+            defer {
+                discardPreview()
+                backupFile = nil
+                importingBackup = false
+            }
+            if categories.contains(.customCommands) {
+                guard
+                    await BackupActions.confirmExecutableImport(
+                        core: core, commands: preview.customCommands, shortcuts: preview.globalShortcuts)
+                else { return }
+            }
+            do {
+                let report = try await mainApp.runBackup(.apply(preview.id, categories))
+                navigation.finishedImport(report)
+            } catch is CancellationError {
+            } catch {
+                backupStatus = .failure(error.localizedDescription)
+            }
         }
     }
 
-    /// The extracted tree can run to gigabytes, so leaving the pane must not strand it.
-    private func discardStagedBackup() {
-        openedStaging?.discard()
-        openedStaging = nil
-        openedManifest = nil
+    private func discardPreview() {
+        if let preview { mainApp.send(.discardBackup(preview.id)) }
+        preview = nil
     }
 
     private func chooseRaycastFile() {
@@ -245,12 +316,40 @@ struct BackupSettingsView: View {
         Task {
             defer { importing = false }
             do {
-                let outcome = try await BackupActions.importRaycast(
-                    core: core, file: file, passphrase: passphrase, options: selection)
-                status = .success(BackupActions.raycastText(outcome))
+                let report = try await mainApp.runBackup(
+                    .importRaycast(file, passphrase: passphrase, options: selection))
+                navigation.finishedImport(report)
                 passphrase = ""
+            } catch is CancellationError {
             } catch {
                 status = .failure(error.localizedDescription)
+            }
+        }
+    }
+}
+
+struct ImportReportView: View {
+    let report: BackupReport
+    let showSettings: (SettingsTab, SettingsTarget?) -> Void
+
+    var body: some View {
+        Text(report.message).fixedSize(horizontal: false, vertical: true)
+        FeatureSetupReview(features: report.setup, showSettings: showSettings)
+        if !report.skipped.isEmpty {
+            Text("Skipped").font(.headline)
+            ForEach(report.skipped.enumerated(), id: \.offset) { _, item in
+                LabeledContent {
+                    if let feature = item.destination {
+                        Button(feature.title) {
+                            let (tab, target) = feature.destination
+                            showSettings(tab, target)
+                        }
+                        .buttonStyle(.link)
+                    }
+                } label: {
+                    Label(item.reason, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }

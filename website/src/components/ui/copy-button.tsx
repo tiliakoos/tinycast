@@ -1,6 +1,7 @@
 "use client";
 
-import { Check, Copy } from "lucide-react";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { Copy01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 import { cn } from "../../lib/cn";
 
@@ -10,9 +11,13 @@ const copiedResetMs = 1600;
 // on the always-dark terminal as well as on the themed page.
 export function CopyButton({
   text,
+  subject = "command",
+  label = "Copy",
   className,
 }: {
   text: string;
+  subject?: string;
+  label?: string;
   className?: string;
 }) {
   const [hasCopied, setHasCopied] = useState(false);
@@ -33,18 +38,23 @@ export function CopyButton({
     <button
       type="button"
       onClick={copy}
-      aria-label={hasCopied ? "Copied" : "Copy command"}
+      aria-label={hasCopied ? "Copied" : `Copy ${subject}`}
       className={cn(
         "inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-caption font-medium transition-colors",
         className,
       )}
     >
       {hasCopied ? (
-        <Check size={13} strokeWidth={2.4} className="text-violet-bright" />
+        <HugeiconsIcon
+          icon={Tick02Icon}
+          size={13}
+          strokeWidth={2.4}
+          className="text-violet-bright"
+        />
       ) : (
-        <Copy size={13} strokeWidth={2} />
+        <HugeiconsIcon icon={Copy01Icon} size={13} strokeWidth={2} />
       )}
-      {hasCopied ? "Copied" : "Copy"}
+      {hasCopied ? "Copied" : label}
     </button>
   );
 }

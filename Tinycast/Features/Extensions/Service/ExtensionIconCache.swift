@@ -22,19 +22,6 @@ enum ExtensionIconCache {
 
     // MARK: - Shipped with the extension
 
-    /// Cache-only, so a warm row paints on the same frame.
-    static func cached(atPath path: String) -> NSImage? {
-        IconCache.cachedArtwork(atPath: path, extent: extent)
-    }
-
-    /// Read from the file: `NSWorkspace` would answer a PNG with the generic document icon.
-    static func icon(atPath path: String) -> NSImage {
-        guard FileManager.default.fileExists(atPath: path) else {
-            return IconCache.symbolIcon(named: "puzzlepiece.extension")
-        }
-        return IconCache.artwork(atPath: path, extent: extent)
-    }
-
     static func loadAsync(atPath path: String) async -> NSImage? {
         guard FileManager.default.fileExists(atPath: path) else {
             return IconCache.symbolIcon(named: "puzzlepiece.extension")
@@ -67,9 +54,11 @@ enum ExtensionIconCache {
 
     /// No renderer knows a `raycast-*` colour keyword, so the shape would draw nothing.
     private static func resolvingPaletteNames(in data: Data, palette: [String: String]) -> Data {
-        guard !palette.isEmpty, let source = String(data: data, encoding: .utf8),
-            let rewritten = rewritingNames(in: source, palette: palette)
-        else { return data }
+        guard let source = String(data: data, encoding: .utf8) else { return data }
+        let resolved = rewritingNames(in: source, palette: palette) ?? source
+        let rewritten = resolved.replacing(#/(fill|stroke)(\s*=\s*["']|\s*:\s*)transparent\b/#) {
+            "\($0.1)\($0.2)none"
+        }
         return Data(rewritten.utf8)
     }
 

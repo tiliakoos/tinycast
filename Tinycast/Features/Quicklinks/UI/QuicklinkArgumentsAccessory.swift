@@ -6,19 +6,17 @@ enum QuicklinkArgumentsAccessory {
     /// Nil when the selected quicklink asks for nothing, which is every link without a placeholder.
     static func make(
         quicklink: Quicklink?,
-        core: AppCore,
         vm: PaletteState,
+        metrics: InterfaceMetrics,
         focus: FocusState<String?>.Binding,
         placement: PaletteHeaderAccessory.Placement,
         onOpenOptions: @escaping (String) -> Void,
         onSubmit: @escaping () -> Void
     ) -> PaletteHeaderAccessory? {
         guard let quicklink else { return nil }
-        let metrics = core.settings.interfaceSize.metrics
-        let arguments = core.quicklinkCoordinator.promptedArguments(for: quicklink).map {
+        let arguments = SnippetTemplateEngine.declaredArguments(in: quicklink.link).map {
             InlineArgument(
-                id: $0.name, title: $0.name, options: $0.options,
-                isOptional: !QuicklinkCoordinator.requiresValue($0))
+                id: $0.name, title: $0.name, options: $0.options, isOptional: $0.isOptional)
         }
         guard !arguments.isEmpty else { return nil }
 
@@ -39,20 +37,20 @@ enum QuicklinkArgumentsAccessory {
                 return menu(for: argument, value: value(id))
             },
             placement: placement,
-            // Identity per row, so "which fields were left unanswered" starts clean on the next one.
+            // Identity per row, so which fields were left unanswered resets on the next one.
             view: AnyView(
                 InlineArgumentFields(
-                    arguments: arguments, symbol: symbol, value: value, focused: focus,
+                    arguments: arguments, symbol: symbol, tint: SettingsTab.quicklinks.tint,
+                    value: value, focused: focus,
                     openOptions: onOpenOptions, onSubmit: onSubmit
                 )
                 .id(quicklink.entryID))
         )
     }
 
-    /// The typed values for one quicklink, stripped of blanks — what the open funnel is handed.
-    static func values(for quicklink: Quicklink, core: AppCore, vm: PaletteState) -> [String: String] {
+    static func values(for quicklink: Quicklink, vm: PaletteState) -> [String: String] {
         var values: [String: String] = [:]
-        for argument in core.quicklinkCoordinator.promptedArguments(for: quicklink) {
+        for argument in SnippetTemplateEngine.declaredArguments(in: quicklink.link) {
             let typed =
                 vm.commandArguments[
                     PaletteState.argumentKey(quicklink.entryID, argument.name)] ?? ""

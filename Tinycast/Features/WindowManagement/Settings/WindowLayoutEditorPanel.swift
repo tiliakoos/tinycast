@@ -2,14 +2,15 @@ import AppKit
 import SwiftUI
 
 /// Identifies the editor to present; nil is "new", and the UUID keeps two opens distinct.
-struct WindowLayoutEditRequest: Identifiable {
+struct WindowLayoutEditRequest: Identifiable, Codable, Sendable {
     let id = UUID()
     var layout: WindowLayout?
     /// Set by capture, so the panel says what it is showing.
     var isCapture = false
+
+    private enum CodingKeys: CodingKey { case layout, isCapture }
 }
 
-/// Add / edit panel for one layout, presented from the Window Management pane.
 struct WindowLayoutEditorPanel: View {
     let request: WindowLayoutEditRequest
 
@@ -70,8 +71,9 @@ struct WindowLayoutEditorPanel: View {
     }
 
     private var title: String {
-        if request.isCapture { return "Capture Window Layout" }
-        return request.layout == nil ? "New Window Layout" : "Edit Window Layout"
+        if request.isCapture { return String(localized: "Capture Window Layout") }
+        return request.layout == nil
+            ? String(localized: "New Window Layout") : String(localized: "Edit Window Layout")
     }
 
     private var previewGap: CGFloat {

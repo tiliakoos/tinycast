@@ -30,17 +30,10 @@ const source = swiftSources(path.join(ROOT, "Tinycast"))
   .map((f) => fs.readFileSync(f, "utf8"))
   .join("\n");
 
-const anchorTitles = new Map();
-for (const m of anchorSource.matchAll(
-  /static let (\w+) = Self\(\s*tab: \.\w+, title: "([^"]+)"\)/g
-)) {
-  anchorTitles.set(m[1], m[2]);
-}
-
 const problems = [];
 
 // 1. Every anchor is claimed by a section.
-for (const anchor of anchorTitles.keys()) {
+for (const [, anchor] of anchorSource.matchAll(/static let (\w+) = Self\(\s*tab: \.\w+, title:/g)) {
   const claimed =
     source.includes(`SettingsSectionHeader(.${anchor})`) ||
     source.includes(`SettingsSectionHeader(anchor: .${anchor})`) ||
@@ -49,18 +42,20 @@ for (const anchor of anchorTitles.keys()) {
   if (!claimed) problems.push(`anchor .${anchor} — no Section declares it`);
 }
 
-// 2. Every row entry is marked on a row.
-for (const m of catalog.matchAll(/\.init\(\s*\.(\w+),\s*"((?:[^"\\]|\\.)*)"/g)) {
-  const [, anchor, title] = m;
+// 2. A row and its search entry must use the same literal or shared title.
+for (const m of catalog.matchAll(/\.init\(\s*\.(\w+),\s*("(?:[^"\\]|\\.)*"|\w+(?:\.\w+)+)/g)) {
+  const [, anchor, resource] = m;
+  if (source.includes(`SettingsRowTitle(.${anchor}, ${resource})`)) continue;
+  const title = resource.startsWith('"') ? resource.slice(1, -1) : resource;
   const quoted = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const marked =
-    source.includes(`SettingsRowTitle(.${anchor}, "${title}")`) ||
+    new RegExp(`SettingsFeatureToggleLabel\\(\\s*anchor: \\.${anchor}, title: "${quoted}"`).test(source) ||
     // A `SettingsRow` renders the pill from its own title.
     new RegExp(`SettingsRow\\(\\s*title: "${quoted}",[\\s\\S]*?anchor: \\.${anchor}`).test(source) ||
     // A feature pane's master switch, rendered by `FeatureSwitchSection`.
     new RegExp(`anchor: \\.${anchor},\\s*\\n\\s*enableTitle: "${quoted}"`).test(source) ||
-    // A launcher category's switch, whose title `LauncherItemsSection` derives.
-    title === `Enable ${anchorTitles.get(anchor) ?? ""}`;
+    // A launcher category's master switch, rendered by `LauncherCategorySwitchSection`.
+    new RegExp(`anchor: \\.${anchor},\\s*title: "${quoted}"`).test(source);
   if (!marked) problems.push(`row “${title}” (.${anchor}) — no SettingsRowTitle marks it`);
 }
 

@@ -1,22 +1,24 @@
 import AppKit
 import Foundation
 
-/// Maps a decrypted Raycast payload onto Tinycast's fields. See docs/features/raycast-import.md.
 enum RaycastImportReader {
     static func read(file: URL, passphrase: String) throws -> RaycastImport.Result {
         try map(RaycastDecoder.decrypt(try Data(contentsOf: file), passphrase: passphrase))
     }
 
-    private static func map(_ decrypted: Data) throws -> RaycastImport.Result {
+    static func map(_ decrypted: Data) throws -> RaycastImport.Result {
         guard let json = try? JSONSerialization.jsonObject(with: decrypted) as? [String: Any] else {
             throw RaycastImportError.corrupt
         }
         var backup = SettingsBackup()
-        backup.settings = mapSettings(json)
-        backup.hotkeys = mapHotkeys(json)
+        var skipped = RaycastImport.SkippedShortcuts()
+        backup.settings = mapSettings(json, skipped: &skipped)
+        backup.hotkeys = mapHotkeys(json, skipped: &skipped)
         backup.favoriteApps = mapFavorites(json)
         backup.launcherAliases = mapAliases(json)
-        let (clipboard, missing) = mapClipboard(json)
+        let (clipboard, missing) = RaycastClipboardImport.parse(
+            json["clipboardHistory"], now: Date.init,
+            fileExists: { FileManager.default.fileExists(atPath: $0) })
         let snippets = RaycastSnippetImport.parse(
             (json["snippets"] as? [String: Any])?["snippets"])
         let quicklinks = RaycastQuicklinkImport.parse(json["quicklinks"])
@@ -25,19 +27,25 @@ enum RaycastImportReader {
             clipboard: clipboard,
             snippets: snippets,
             quicklinks: quicklinks,
-            missingImages: missing)
+            missingImages: missing, skipped: skipped)
     }
 
     /// Raycast's hyper key code → ours; nothing maps to `.none`, so none is cleared.
     private static let hyperKeyCodes: [String: HyperKeyPhysicalKey] = [
         "caps_lock": .capsLock,
+        "left_control": .leftControl,
+        "left_shift": .leftShift,
+        "left_option": .leftOption,
+        "left_command": .leftCommand,
         "right_control": .rightControl,
         "right_shift": .rightShift,
         "right_option": .rightOption,
         "right_command": .rightCommand
     ]
 
-    private static func mapSettings(_ json: [String: Any]) -> SettingsBackup.SettingsData? {
+    private static func mapSettings(
+        _ json: [String: Any], skipped: inout RaycastImport.SkippedShortcuts
+    ) -> SettingsBackup.SettingsData? {
         let general = (json["settings"] as? [String: Any])?["general"] as? [String: Any]
         var data = SettingsBackup.SettingsData()
         var mapped = false
@@ -45,14 +53,14 @@ enum RaycastImportReader {
             data.launchAtLogin = openAtLogin
             mapped = true
         }
-        if let includeShift = general?["hyperKeyIncludeShift"] as? Bool {
-            data.hyperKeyIncludesShift = includeShift
-            mapped = true
-        }
-        // Without the physical key the imported chord shortcuts can't be triggered.
-        if let code = general?["hyperKeyCode"] as? String, let key = hyperKeyCodes[code] {
-            data.hyperKey = key.rawValue
-            mapped = true
+        if let code = general?["hyperKeyCode"] as? String, !code.isEmpty, code != "none" {
+            if let key = hyperKeyCodes[code] {
+                data.hyperKey = key.rawValue
+                data.hyperKeyIncludesShift = general?["hyperKeyIncludeShift"] as? Bool
+                mapped = true
+            } else {
+                skipped.unsupportedHyperKey = true
+            }
         }
         if let showInMenuBar = general?["showInMenuBar"] as? Bool {
             data.showInMenuBar = showInMenuBar
@@ -74,75 +82,125 @@ enum RaycastImportReader {
             data.compactMode = (mode == "compact")
             mapped = true
         }
-        if let showFavorites = general?["showFavoritesInCompactMode"] as? Bool {
-            data.showFavoritesInCompactMode = showFavorites
-            mapped = true
-        }
         return mapped ? data : nil
     }
 
-    /// Every Raycast hotkey, in one shape. See docs/features/raycast-import.md.
-    private static func mapHotkeys(_ json: [String: Any]) -> SettingsBackup.HotkeyBackup? {
+    private static let builtIns: [String: [String: CommandID]] = [
+        "clipboard-history": ["history": .clipboardHistory],
+        "emoji-picker": [
+            "search": .searchEmoji, "emojiPicker": .searchEmoji,
+            "searchEmoji": .searchEmoji, "searchEmojiAndSymbols": .searchEmoji
+        ],
+        "file-search": ["search": .searchFiles, "searchFiles": .searchFiles, "fileSearch": .searchFiles],
+        "notes": [
+            "notes": .showNotes, "showNotes": .showNotes, "toggleNotes": .showNotes,
+            "createNote": .createNote, "searchNotes": .searchNotes
+        ],
+        "snippets": ["searchSnippets": .searchSnippets, "createSnippet": .createSnippet]
+    ]
+
+    private static let windowCommands: [String: WindowCommand.ID] = {
+        var commands: [String: WindowCommand.ID] = [:]
+        for id in WindowCommand.ID.allCases {
+            let parts = id.rawValue.split(separator: "-")
+            let name = String(parts[0]) + parts.dropFirst().map(\.capitalized).joined()
+            commands[name] = id
+        }
+        return commands
+    }()
+
+    private static func mapHotkeys(
+        _ json: [String: Any], skipped: inout RaycastImport.SkippedShortcuts
+    ) -> SettingsBackup.HotkeyBackup? {
         let settings = json["settings"] as? [String: Any]
         var hotkeys = SettingsBackup.HotkeyBackup()
         var apps: [String: HotKeyBinding] = [:]
         var commands: [String: HotKeyBinding] = [:]
-        var mapped = false
-
+        var windows: [String: HotKeyBinding] = [:]
         if let general = settings?["general"] as? [String: Any],
-            let binding = binding(from: general["globalHotkey"])
+            let raw = general["globalHotkey"], !(raw is NSNull)
         {
-            hotkeys.togglePalette = binding
-            mapped = true
+            hotkeys.togglePalette = binding(from: raw)
+            if hotkeys.togglePalette == nil { skipped.unsupported += 1 }
+        }
+
+        func assign(_ binding: HotKeyBinding, to key: String, in group: inout [String: HotKeyBinding]) {
+            guard group[key] == nil else {
+                skipped.duplicates += 1
+                return
+            }
+            group[key] = binding
         }
 
         for command in settings?["commands"] as? [[String: Any]] ?? [] {
-            guard let binding = binding(from: command["macosHotkey"]) else { continue }
-            switch command["extensionId"] as? String {
-            case "e:r:clipboard-history":
-                commands[CommandID.clipboardHistory.rawValue] = binding
-                mapped = true
-            case "e:r:emoji-picker":
-                commands[CommandID.searchEmoji.rawValue] = binding
-                mapped = true
-            case "e:r:applications":
-                if let path = appPath(fromCommandID: command["id"] as? String),
+            guard let raw = command["macosHotkey"], !(raw is NSNull) else { continue }
+            let isWindow = command["extensionId"] as? String == "e:r:window-management"
+            guard let binding = binding(from: raw), let id = command["id"] as? String,
+                let owner = command["extensionId"] as? String, owner.hasPrefix("e:r:")
+            else {
+                skipped.recordUnsupported(window: isWindow)
+                continue
+            }
+            let group = String(owner.dropFirst(4))
+            let prefix = "c:r:\(group)::-::"
+            if group == "applications" {
+                guard let path = appPath(fromCommandID: id),
                     let bundleID = Bundle(url: URL(fileURLWithPath: path))?.bundleIdentifier
-                {
-                    apps[bundleID] = binding
-                    mapped = true
+                else {
+                    skipped.unavailableApps += 1
+                    continue
                 }
-            default:
-                break
+                assign(binding, to: bundleID, in: &apps)
+                continue
+            }
+            guard id.hasPrefix(prefix) else {
+                skipped.recordUnsupported(window: isWindow)
+                continue
+            }
+            let name = String(id.dropFirst(prefix.count))
+            if isWindow, let window = windowCommands[name] {
+                assign(binding, to: window.rawValue, in: &windows)
+            } else if let target = builtIns[group]?[name] {
+                assign(binding, to: target.rawValue, in: &commands)
+            } else {
+                skipped.recordUnsupported(window: isWindow)
             }
         }
+        guard hotkeys.togglePalette != nil || !apps.isEmpty || !commands.isEmpty || !windows.isEmpty
+        else { return nil }
         if !apps.isEmpty { hotkeys.apps = apps }
         if !commands.isEmpty { hotkeys.commands = commands }
-        return mapped ? hotkeys : nil
+        if !windows.isEmpty { hotkeys.windowCommands = windows }
+        return hotkeys
     }
 
-    /// A binding from a Raycast hotkey; always a `.combo`, Raycast having no double-tap.
-    private static func binding(from hotkey: Any?) -> HotKeyBinding? {
+    private static func binding(from hotkey: Any) -> HotKeyBinding? {
         guard let dict = hotkey as? [String: Any],
-            let shortcut = (dict["kind"] as? [String: Any])?["shortcut"] as? [String: Any],
+            dict["locality"] == nil || dict["locality"] as? String == "Global",
+            let kind = dict["kind"] as? [String: Any],
+            kind["type"] == nil || kind["type"] as? String == "SingleStep",
+            let shortcut = kind["shortcut"] as? [String: Any],
             let key = shortcut["key"] as? [String: Any],
-            (key["type"] as? String) == "LayoutIndependent",
-            let code = key["code"] as? Int
+            key["type"] as? String == "LayoutIndependent",
+            let number = key["code"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+            let code = number as? Int, (0..<128).contains(code),
+            let modifiers = shortcut["modifiers"] as? [[String: Any]]
         else { return nil }
 
         var flags: NSEvent.ModifierFlags = []
-        for entry in (shortcut["modifiers"] as? [[String: Any]]) ?? [] {
+        for entry in modifiers {
+            // A narrower chord could steal an unrelated global shortcut.
+            guard entry["directionality"] == nil else { return nil }
             switch entry["modifier"] as? String {
             case "Meta": flags.insert(.command)
             case "Ctrl": flags.insert(.control)
             case "Alt": flags.insert(.option)
             case "Shift": flags.insert(.shift)
-            default: break
+            default: return nil
             }
         }
-        return .combo(
-            KeyShortcut(
-                carbonKeyCode: code, carbonModifiers: KeyShortcut.carbonModifiers(from: flags)))
+        guard let shortcut = KeyShortcut(keyCode: code, modifierFlags: flags) else { return nil }
+        return .combo(shortcut)
     }
 
     /// Only app favorites map over, keyed by bundle ID, preserving Raycast's order.
@@ -196,58 +254,8 @@ enum RaycastImportReader {
         return EmojiSkinTone(rawValue: raw)?.rawValue
     }
 
-    // MARK: - Clipboard
-
-    private static func mapClipboard(_ json: [String: Any]) -> (items: [ClipboardItem], missing: Int) {
-        guard
-            let entries = (json["clipboardHistory"] as? [String: Any])?["clipboardEntries"]
-                as? [[String: Any]]
-        else { return ([], 0) }
-
-        let dateParser = ISO8601DateFormatter()
-        dateParser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-
-        var items: [ClipboardItem] = []
-        var missing = 0
-        for entry in entries {
-            let createdAt = parseDate(entry["createdAt"] as? String, using: dateParser) ?? Date()
-            let reps = (entry["items"] as? [[String: Any]] ?? [])
-                .flatMap { ($0["representations"] as? [[String: Any]]) ?? [] }
-
-            if let text = reps.first(where: {
-                ($0["mimeType"] as? String)?.hasPrefix("text/plain") == true
-            })?["content"] as? String, !text.isEmpty {
-                items.append(
-                    ClipboardItem(
-                        id: UUID(), kind: .text, text: text, imagePath: nil, createdAt: createdAt,
-                        sourceBundleID: nil))
-                continue
-            }
-
-            if let path = reps.first(where: {
-                ($0["mimeType"] as? String)?.hasPrefix("image/") == true
-                    && ($0["contentType"] as? String) == "url"
-            })?["content"] as? String {
-                guard FileManager.default.fileExists(atPath: path) else {
-                    missing += 1
-                    continue
-                }
-                items.append(
-                    ClipboardItem(imagePath: path, createdAt: createdAt, sourceBundleID: nil))
-            }
-        }
-        return (items, missing)
-    }
-
     // MARK: - Helpers
 
-    private static func parseDate(_ string: String?, using parser: ISO8601DateFormatter) -> Date? {
-        guard let string else { return nil }
-        // Fractional-seconds parser first; fall back to a whole-second timestamp.
-        return parser.date(from: string) ?? ISO8601DateFormatter().date(from: string)
-    }
-
-    /// First value stored under `key` anywhere in a nested JSON object/array tree.
     private static func firstValue(forKey key: String, in object: Any) -> Any? {
         if let dict = object as? [String: Any] {
             if let hit = dict[key] { return hit }

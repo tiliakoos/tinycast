@@ -4,11 +4,13 @@ import SwiftUI
 private struct HeaderMenuSymbol: View {
     let name: String
     let size: CGFloat
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .medium)
         if let image = NSImage(
-            systemSymbolName: SystemSymbolName.resolve(name), accessibilityDescription: nil
+            systemSymbolName: SystemSymbolName.resolve(name, isDark: colorScheme == .dark),
+            accessibilityDescription: nil
         )?
         .withSymbolConfiguration(configuration) {
             Image(nsImage: image)
@@ -58,17 +60,17 @@ struct BarButton<Label: View>: View {
         .onHover { hovered = $0 }
     }
 
-    /// Selection beats hover, the rule every row follows.
     private var fill: Color {
         if isSelected { return Theme.Colors.selection }
         return hovered ? Theme.Colors.rowHover : Color.clear
     }
 }
 
-/// A header control that states the active choice and opens an in-window menu.
 struct HeaderMenuButton: View {
     let title: String
     let icon: PopoverMenuIcon
+    /// A symbol's point size before scaling; a menu beside a brand mark matches the mark instead.
+    let symbolSize: CGFloat
     let isOpen: Bool
     let help: String
     let action: () -> Void
@@ -76,21 +78,24 @@ struct HeaderMenuButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
-        title: String, icon: PopoverMenuIcon, isOpen: Bool, help: String,
-        action: @escaping () -> Void
+        title: String, icon: PopoverMenuIcon, symbolSize: CGFloat = Theme.Typography.menuSymbolSize,
+        isOpen: Bool, help: String, action: @escaping () -> Void
     ) {
         self.title = title
         self.icon = icon
+        self.symbolSize = symbolSize
         self.isOpen = isOpen
         self.help = help
         self.action = action
     }
 
     init(
-        title: String, systemImage: String, isOpen: Bool, help: String,
-        action: @escaping () -> Void
+        title: String, systemImage: String, symbolSize: CGFloat = Theme.Typography.menuSymbolSize,
+        isOpen: Bool, help: String, action: @escaping () -> Void
     ) {
-        self.init(title: title, icon: .symbol(systemImage), isOpen: isOpen, help: help, action: action)
+        self.init(
+            title: title, icon: .symbol(systemImage), symbolSize: symbolSize, isOpen: isOpen,
+            help: help, action: action)
     }
 
     var body: some View {
@@ -100,21 +105,22 @@ struct HeaderMenuButton: View {
                 case .blank:
                     EmptyView()
                 case .symbol(let name):
-                    HeaderMenuSymbol(
-                        name: name, size: metrics.scaled(Theme.Typography.menuSymbolSize))
+                    HeaderMenuSymbol(name: name, size: metrics.scaled(symbolSize))
                 case .asset(let name):
                     Image(name)
                         .resizable()
-                        .aspectRatio(contentMode: .fit)
+                        .scaledToFit()
                         .frame(width: metrics.size.barBrandIcon, height: metrics.size.barBrandIcon)
                 case .file(let path):
                     MenuFileIcon(path: path)
+                case .thumbnail(let id, let data):
+                    MenuThumbnail(id: id, data: data)
                 }
                 Text(title)
                     .font(metrics.typography.bar)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                // One glyph rotates rather than swapping, so opening the menu cannot shift the layout.
+                // One glyph rotates rather than swapping, so opening the menu can't shift layout.
                 Image(systemName: "chevron.down")
                     .font(metrics.typography.disclosure)
                     .rotationEffect(.degrees(isOpen ? 180 : 0))

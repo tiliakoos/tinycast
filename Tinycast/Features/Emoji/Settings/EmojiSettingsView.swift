@@ -6,22 +6,42 @@ struct EmojiSettingsView: View {
     var body: some View {
         @Bindable var settings = settings
         return Form {
+            Section {
+                Toggle(isOn: $settings.emojiEnabled) {
+                    SettingsFeatureToggleLabel(
+                        anchor: .emojiSearch, title: "Enable Emoji Search",
+                        subtitle: "Find and insert emoji and symbols.")
+                }
+            }
+            .settingsAnchor(.emojiSearch)
+
             FeatureCommandsSection(owner: .emoji, anchor: .emojiCommands)
+                .settingsEnabled(settings.emojiEnabled)
 
             Section {
                 EmojiColumnCountPicker(selection: $settings.emojiGridColumns)
-                // A hand per tone, quicker to scan than a dropdown of tone names.
-                Picker(selection: $settings.emojiSkinTone) {
-                    ForEach(EmojiSkinTone.allCases) { tone in
-                        Text(tone.sample).tag(tone)
+                SettingsRow(title: "Emoji Skin Tone", anchor: .emojiAppearance) {
+                    HStack(spacing: Theme.Spacing.xs) {
+                        ForEach(EmojiSkinTone.allCases) { tone in
+                            let selected = settings.emojiSkinTone == tone
+                            Button {
+                                settings.emojiSkinTone = tone
+                            } label: {
+                                Text(tone.sample)
+                                    .font(.system(size: Theme.Size.emojiSkinToneGlyph))
+                                    .settingsOptionSegment(isSelected: selected)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(tone.title)
+                            .accessibilityAddTraits(selected ? [.isSelected] : [])
+                            .help(tone.title)
+                        }
                     }
-                } label: {
-                    SettingsRowTitle(.emojiAppearance, "Emoji Skin Tone")
                 }
-                .pickerStyle(.segmented)
             } header: {
                 SettingsSectionHeader(.emojiAppearance)
             }
+            .settingsEnabled(settings.emojiEnabled)
         }
         .formStyle(.grouped)
         .settingsScrollTarget(.emoji)

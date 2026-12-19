@@ -32,9 +32,9 @@ struct WindowLayoutPlan: Equatable, Sendable {
         case unresolvableGeometry
         /// An earlier entry already claims this app and argument; there is no window left to give.
         case duplicateTarget
+        case unavailableApplication
     }
 
-    /// Where the window for a placement comes from.
     enum Source: Equatable, Sendable {
         case existing(handle: Int)
         /// Open it, then take the window that appears.
@@ -76,16 +76,15 @@ struct WindowLayoutPlan: Equatable, Sendable {
                 return name
             })
         if !displays.isEmpty, displays.count == skipped.count {
-            return displays.count == 1
-                ? "1 display not connected" : "\(displays.count) displays not connected"
+            return String(localized: "\(displays.count) displays not connected")
         }
-        return skipped.count == 1 ? "1 entry skipped" : "\(skipped.count) entries skipped"
+        return String(localized: "\(skipped.count) entries skipped")
     }
 
     /// Deliberately blind to `isEnabled`: that guard lives in the coordinator, and only there.
     static func make(
         layout: WindowLayout, screens: [WindowLayoutScreen], windows: [WindowLayoutWindow],
-        preferredGap: CGFloat
+        preferredGap: CGFloat, unavailableApps: Set<String> = []
     ) -> WindowLayoutPlan {
         let gap = layout.usesPreferredGap ? preferredGap : 0
         var screensByUUID: [String: WindowLayoutScreen] = [:]
@@ -98,6 +97,10 @@ struct WindowLayoutPlan: Equatable, Sendable {
         var skipped: [Skipped] = []
 
         for entry in layout.entries {
+            guard !unavailableApps.contains(entry.bundleID) else {
+                skipped.append(Skipped(entryID: entry.id, reason: .unavailableApplication))
+                continue
+            }
             guard let target = screensByUUID[entry.display.uuid.lowercased()] else {
                 skipped.append(
                     Skipped(

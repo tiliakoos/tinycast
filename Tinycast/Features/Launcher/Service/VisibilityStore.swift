@@ -4,27 +4,37 @@ import Foundation
 @MainActor
 @Observable
 final class VisibilityStore {
-    private let defaults = UserDefaults.standard
-    private let itemsKey = "hiddenLauncherItems"
-    private let kindsKey = "hiddenLauncherKinds"
+    private static let itemsKey = "hiddenLauncherItems"
+    private static let kindsKey = "hiddenLauncherKinds"
+    private let defaults: UserDefaults
 
     private(set) var hiddenItemKeys: Set<String>
     private(set) var disabledKinds: Set<String>
     /// AppIndex includes this in its result key, invalidating a list when the visible set moves.
     private(set) var revision = 0
 
-    init() {
-        hiddenItemKeys = Set(defaults.stringArray(forKey: itemsKey) ?? [])
-        disabledKinds = Set(defaults.stringArray(forKey: kindsKey) ?? [])
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        hiddenItemKeys = Set(defaults.stringArray(forKey: Self.itemsKey) ?? [])
+        disabledKinds = Set(defaults.stringArray(forKey: Self.kindsKey) ?? [])
     }
 
-    /// Replace both exclusion sets at once (used when importing a settings backup).
+    /// Adopts what another process stored, without writing it back.
+    func reload() {
+        let items = Set(defaults.stringArray(forKey: Self.itemsKey) ?? [])
+        let kinds = Set(defaults.stringArray(forKey: Self.kindsKey) ?? [])
+        guard items != hiddenItemKeys || kinds != disabledKinds else { return }
+        hiddenItemKeys = items
+        disabledKinds = kinds
+        revision &+= 1
+    }
+
     func replace(hiddenItems: [String], disabledKinds newKinds: [String]) {
         hiddenItemKeys = Set(hiddenItems)
         disabledKinds = Set(newKinds)
         revision &+= 1
-        defaults.set(Array(hiddenItemKeys), forKey: itemsKey)
-        defaults.set(Array(disabledKinds), forKey: kindsKey)
+        defaults.set(Array(hiddenItemKeys), forKey: Self.itemsKey)
+        defaults.set(Array(disabledKinds), forKey: Self.kindsKey)
     }
 
     func key(for entry: AppEntry) -> String { entry.preferenceKey }
@@ -39,15 +49,19 @@ final class VisibilityStore {
         entry.settingsOwner != nil || isKindEnabled(entry.kind)
     }
 
-    func isItemVisible(_ entry: AppEntry) -> Bool {
-        !hiddenItemKeys.contains(key(for: entry))
-    }
+    func isItemVisible(_ entry: AppEntry) -> Bool { isItemVisible(key: key(for: entry)) }
+
+    func isItemVisible(key: String) -> Bool { !hiddenItemKeys.contains(key) }
 
     func setItemVisible(_ visible: Bool, for entry: AppEntry) {
-        let k = key(for: entry)
-        if visible { hiddenItemKeys.remove(k) } else { hiddenItemKeys.insert(k) }
+        setItemVisible(visible, forKey: key(for: entry))
+    }
+
+    func setItemVisible(_ visible: Bool, forKey key: String) {
+        guard isItemVisible(key: key) != visible else { return }
+        if visible { hiddenItemKeys.remove(key) } else { hiddenItemKeys.insert(key) }
         revision &+= 1
-        defaults.set(Array(hiddenItemKeys), forKey: itemsKey)
+        defaults.set(Array(hiddenItemKeys), forKey: Self.itemsKey)
     }
 
     func removeItemKeys(_ keys: Set<String>) {
@@ -56,7 +70,7 @@ final class VisibilityStore {
         hiddenItemKeys.subtract(keys)
         guard hiddenItemKeys != previous else { return }
         revision &+= 1
-        defaults.set(Array(hiddenItemKeys), forKey: itemsKey)
+        defaults.set(Array(hiddenItemKeys), forKey: Self.itemsKey)
     }
 
     func isKindEnabled(_ kind: AppEntry.Kind) -> Bool {
@@ -64,9 +78,10 @@ final class VisibilityStore {
     }
 
     func setKindEnabled(_ enabled: Bool, for kind: AppEntry.Kind) {
+        guard isKindEnabled(kind) != enabled else { return }
         if enabled { disabledKinds.remove(kind.rawValue) } else { disabledKinds.insert(kind.rawValue) }
         revision &+= 1
-        defaults.set(Array(disabledKinds), forKey: kindsKey)
+        defaults.set(Array(disabledKinds), forKey: Self.kindsKey)
     }
 
     /// A feature carrying its own switch is not this store's to gate.
@@ -76,8 +91,8 @@ final class VisibilityStore {
         case .settingsPane: isKindEnabled(.systemSettings)
         case .systemAction: isKindEnabled(.systemAction)
         case .command(let id): id.owner == nil ? isKindEnabled(.command) : true
-        case .togglePalette, .quickAction, .customCommand, .windowCommand, .customWindowSize,
-            .windowLayout, .quicklink, .appleShortcut, .extensionCommand:
+        case .togglePalette, .dictation, .quickAction, .customCommand, .windowCommand, .customWindowSize,
+            .windowLayout, .windowRoom, .quicklink, .appleShortcut, .snippet, .extensionCommand:
             true
         }
     }

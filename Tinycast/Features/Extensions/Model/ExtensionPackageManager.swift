@@ -1,7 +1,7 @@
 import Foundation
 
-/// Installs an extension's dependencies before a build. Only a source registry needs one.
-enum ExtensionPackageManager: String, CaseIterable, Identifiable, Sendable {
+/// Installs an extension's dependencies before a build. Only an install from GitHub needs one.
+enum ExtensionPackageManager: String, CaseIterable, Codable, Identifiable, Sendable {
     case automatic
     case pnpm
     case npm
@@ -12,7 +12,7 @@ enum ExtensionPackageManager: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .automatic: return "Automatic"
+        case .automatic: return String(localized: "Automatic")
         case .pnpm: return "pnpm"
         case .npm: return "npm"
         case .yarn: return "Yarn"

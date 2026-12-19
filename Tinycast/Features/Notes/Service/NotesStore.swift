@@ -20,18 +20,18 @@ final class NotesStore {
     private(set) var isSearching = false
     /// Derived from the live draft, not the last listing, so an unnamed note titles itself as typed.
     var activeTitle: String {
-        guard let activeID else { return "Notes" }
+        guard let activeID else { return String(localized: "Notes") }
         let title =
             summaries.first(where: { $0.id == activeID })?.title
             ?? URL(fileURLWithPath: activeID.rawValue).deletingPathExtension().lastPathComponent
         guard NoteTitle.isUnnamed(title) else { return title }
-        return NoteTitle.firstLine(of: source) ?? title
+        return NoteTitle.firstLine(of: source) ?? NoteTitle.displayName(title)
     }
     var activeFileURL: URL? { activeID.map(repository.fileURL(for:)) }
-    let notesDirectory: URL
+    private(set) var notesDirectory: URL
     var onIssue: ((Issue) -> Void)?
 
-    private let repository: NotesRepository
+    private var repository: NotesRepository
     private let loadSelection: @Sendable () -> NoteID?
     private let saveSelection: @Sendable (NoteID?) -> Void
     @ObservationIgnored private var saveDebounce: Task<Void, Never>?
@@ -39,7 +39,10 @@ final class NotesStore {
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var searchWorker: Task<[NoteSearchResult], Never>?
     private var saveFailed = false
+    /// A folder change that waits on a draft the old folder could not take yet.
+    @ObservationIgnored private var pendingRelocation: NotesRepository?
     private var searchGeneration = 0
+    @ObservationIgnored private var sourceRevision = 0
 
     init(
         repository: NotesRepository,
@@ -58,13 +61,26 @@ final class NotesStore {
         searchWorker?.cancel()
     }
 
-    /// Re-lists on every show — ⌘O makes the folder the user's — but never re-reads the live draft.
     func start() async -> Bool {
-        guard isLoaded else { return await reload(preferredID: loadSelection()) }
-        let repository = repository
-        let result = await detached({ try repository.list() }, recover: { repository.notesDirectory })
-        if case .success(let summaries) = result { self.summaries = summaries }
-        return true
+        if let saveTask { await saveTask.value }
+        return await reload()
+    }
+
+    /// Moves to another folder once the open draft is saved where it was, then the new one lists.
+    func relocate(to repository: NotesRepository) async {
+        pendingRelocation = nil
+        guard repository.notesDirectory != notesDirectory else { return }
+        guard await flush() else {
+            pendingRelocation = repository
+            return
+        }
+        cancelSearch()
+        self.repository = repository
+        notesDirectory = repository.notesDirectory
+        guard isLoaded else { return }
+        // Cleared first, so a folder that fails to load leaves no old note to save into it.
+        apply(nil, summaries: [])
+        _ = await reload(preferredID: nil)
     }
 
     func reload() async -> Bool {
@@ -74,6 +90,7 @@ final class NotesStore {
     func updateSource(_ updated: String) {
         guard activeID != nil, updated != source else { return }
         source = updated
+        sourceRevision &+= 1
         isDirty = true
         saveFailed = false
         scheduleSave()
@@ -108,12 +125,12 @@ final class NotesStore {
     }
 
     @discardableResult
-    func create() async -> Bool {
+    func create(source: String = "") async -> Bool {
         guard await flush() else { return false }
         cancelSearch()
         let repository = repository
         let result = await detached {
-            let document = try repository.create()
+            let document = try repository.create(source: source)
             return (document, try repository.list())
         } recover: {
             repository.notesDirectory
@@ -227,6 +244,65 @@ final class NotesStore {
         }
     }
 
+    // MARK: - Sync
+
+    func syncedSources(createIfMissing: Bool = false) async -> [NoteID: String]? {
+        let repository = repository
+        let result = await detached {
+            let notes = try repository.list(createIfMissing: createIfMissing)
+            return try notes.reduce(into: [NoteID: String]()) { sources, summary in
+                sources[summary.id] = try repository.load(summary.id).source
+            }
+        } recover: {
+            repository.notesDirectory
+        }
+        guard repository.notesDirectory == notesDirectory, !Task.isCancelled else { return nil }
+        return try? result.get()
+    }
+
+    func syncedSource(of id: NoteID) async -> String? {
+        let repository = repository
+        return try? await detached {
+            try repository.load(id).source
+        } recover: {
+            repository.fileURL(for: id)
+        }.get()
+    }
+
+    /// Writes what another Mac changed; the open note with unsaved edits keeps them, and wins.
+    func applySynced(_ sources: [NoteID: String], trashing trashed: Set<NoteID>) async -> Bool {
+        let held = isDirty || saveTask != nil ? activeID : nil
+        let writes = sources.filter { $0.key != held }
+        let trashing = trashed.filter { $0 != held }
+        let repository = repository
+        let preferredID = activeID
+        let result = await detached {
+            for (id, source) in writes { try repository.save(id: id, source: source) }
+            for id in trashing where FileManager.default.fileExists(atPath: repository.fileURL(for: id).path)
+            {
+                try repository.trash(id: id)
+            }
+            return try repository.load(preferredID: preferredID)
+        } recover: {
+            repository.notesDirectory
+        }
+        guard case .success(let (summaries, document)) = result else { return false }
+        guard isLoaded, repository.notesDirectory == notesDirectory else { return true }
+        let touchesActive = preferredID.map { writes[$0] != nil || trashing.contains($0) } ?? false
+        if touchesActive, !isDirty, saveTask == nil, preferredID == activeID {
+            apply(document, summaries: summaries)
+        } else {
+            self.summaries = summaries
+        }
+        return true
+    }
+
+    /// Renames a note out of the way, so one from another Mac can take its file name.
+    func setAside(_ id: NoteID) async -> Bool {
+        let title = URL(fileURLWithPath: id.rawValue).deletingPathExtension().lastPathComponent
+        return await rename(id, to: String(localized: "\(title) (This Mac)")) != nil
+    }
+
     func updateSearchQuery(_ updated: String) {
         searchQuery = updated
         searchTask?.cancel()
@@ -288,18 +364,34 @@ final class NotesStore {
 
     private func reload(preferredID: NoteID?) async -> Bool {
         let repository = repository
+        let selectedID = activeID
+        let epoch = editorEpoch
+        let revision = sourceRevision
+        let reloadSource = !isDirty
         let result = await detached {
-            try repository.load(preferredID: preferredID)
+            if reloadSource { return try repository.load(preferredID: preferredID) }
+            return (try repository.list(), nil)
         } recover: {
             repository.notesDirectory
         }
+        guard !Task.isCancelled else { return false }
+        guard repository.notesDirectory == notesDirectory, selectedID == activeID,
+            epoch == editorEpoch, revision == sourceRevision
+        else { return true }
         switch result {
-        case .success(let payload):
-            apply(payload.1, summaries: payload.0)
+        case .success(let (summaries, document)):
+            if reloadSource, !isDirty, saveTask == nil,
+                !isLoaded || document?.id != activeID || (document?.source ?? "") != source
+            {
+                apply(document, summaries: summaries)
+            } else {
+                self.summaries = summaries
+            }
             return true
         case .failure(let failure):
             publish(.load(failure))
-            return false
+            // Only a first load may keep the window shut; a loaded store can still show its draft.
+            return isLoaded
         }
     }
 
@@ -326,6 +418,9 @@ final class NotesStore {
         case .success(let summaries):
             self.summaries = summaries
             isDirty = savedSource != source
+            if !isDirty, let pending = pendingRelocation {
+                Task { [weak self] in await self?.relocate(to: pending) }
+            }
         case .failure(let failure):
             saveFailed = true
             publish(.save(failure))

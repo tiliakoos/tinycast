@@ -1,12 +1,19 @@
 import Foundation
 
-/// An installed extension: its manifest plus where it lives on disk.
 struct InstalledExtension: Sendable, Hashable, Identifiable {
     let manifest: ExtensionManifest
     let directory: URL
+    /// Read by `scan`, off the main actor, so publishing launcher rows never touches the disk.
+    var installedAt: Date?
 
     var id: String { manifest.name }
     var title: String { manifest.title }
+
+    var commandEntryIDs: [String] {
+        manifest.commands.map {
+            ExtensionCommandRef(extensionName: manifest.name, commandName: $0.name).entryID
+        }
+    }
 
     /// Assets usually live in `assets/`, but a few manifests point at the extension root.
     var iconPath: String? {
@@ -20,7 +27,6 @@ struct InstalledExtension: Sendable, Hashable, Identifiable {
 
     var assetsPath: String { directory.appendingPathComponent("assets").path }
 
-    /// The prebuilt CommonJS bundle for a command, or nil when the install is incomplete.
     func bundleURL(for command: ExtensionCommand) -> URL? {
         let url = directory.appendingPathComponent("\(command.name).js")
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
@@ -31,8 +37,7 @@ struct InstalledExtension: Sendable, Hashable, Identifiable {
     }
 }
 
-/// A specific command of a specific extension — what the launcher activates.
-struct ExtensionCommandRef: Sendable, Hashable {
+struct ExtensionCommandRef: Codable, Sendable, Hashable {
     let extensionName: String
     let commandName: String
 
@@ -69,6 +74,11 @@ enum ExtensionCatalog {
         supportDirectory().appendingPathComponent("extension-commands.json", isDirectory: false)
     }
 
+    /// Outside the directories the cleanup sweep reads, like `commandMetadataFile`.
+    static func storeVersionsFile() -> URL {
+        supportDirectory().appendingPathComponent("extension-versions.json", isDirectory: false)
+    }
+
     /// Per-extension `environment.supportPath` — an extension's own scratch directory.
     static func supportPath(for name: String) -> URL {
         supportRoot().appendingPathComponent(safeName(name), isDirectory: true)
@@ -87,7 +97,7 @@ enum ExtensionCatalog {
         let base =
             FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first ?? FileManager.default.homeDirectoryForCurrentUser
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.tinycast.app"
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.abueammar.tinycast"
         return base.appendingPathComponent(bundleID, isDirectory: true)
     }
 
@@ -113,7 +123,7 @@ enum ExtensionCatalog {
         let root = extensionsDirectory()
         let entries =
             (try? FileManager.default.contentsOfDirectory(
-                at: root, includingPropertiesForKeys: [.isDirectoryKey],
+                at: root, includingPropertiesForKeys: [.isDirectoryKey, .addedToDirectoryDateKey],
                 options: [.skipsHiddenFiles])) ?? []
         return
             entries
@@ -122,7 +132,9 @@ enum ExtensionCatalog {
                 guard let manifest = try? ExtensionManifest.load(directory: directory),
                     manifest.supportsMacOS
                 else { return nil }
-                return InstalledExtension(manifest: manifest, directory: directory)
+                let added = try? directory.resourceValues(forKeys: [.addedToDirectoryDateKey])
+                return InstalledExtension(
+                    manifest: manifest, directory: directory, installedAt: added?.addedToDirectoryDate)
             }
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
@@ -176,22 +188,30 @@ enum ExtensionCatalog {
         var errorDescription: String? {
             switch self {
             case .notAnExtension(let url):
-                return
-                    "\(url.lastPathComponent) doesn't contain a Raycast extension (no package.json with commands)."
+                return String(
+                    localized: """
+                        \(url.lastPathComponent) doesn't contain a Raycast extension (no package.json \
+                        with commands).
+                        """)
             case .noBuiltCommands(let name):
-                return
-                    "\(name) has no built command bundles. Tinycast installs prebuilt extensions — run `ray build` in the extension folder first, or import one from an installed Raycast."
+                return String(
+                    localized: """
+                        \(name) has no built command bundles. Tinycast installs prebuilt extensions — run \
+                        `ray build` in the extension folder first, or import one from an installed Raycast.
+                        """)
             case .wrongPlatform(let name):
-                return "\(name) doesn't support macOS."
+                return String(localized: "\(name) doesn't support macOS.")
             case .copyFailed(let reason):
-                return "Couldn't install the extension: \(reason)"
+                return String(localized: "Couldn't install the extension: \(reason)")
             }
         }
     }
 
-    /// Manifest, built commands and `assets/` only — never `node_modules` or `.js.map`s.
+    /// Manifest, built commands, `assets/` and any bundled `node_modules` — never `.js.map`s.
     @discardableResult
-    static func install(from source: URL) throws -> InstalledExtension {
+    static func install(
+        from source: URL, in directory: URL = ExtensionCatalog.extensionsDirectory()
+    ) throws -> InstalledExtension {
         guard let manifest = try? ExtensionManifest.load(directory: source) else {
             throw InstallError.notAnExtension(source)
         }
@@ -203,7 +223,7 @@ enum ExtensionCatalog {
         }
         guard !built.isEmpty else { throw InstallError.noBuiltCommands(manifest.title) }
 
-        let destination = extensionsDirectory().appendingPathComponent(
+        let destination = directory.appendingPathComponent(
             manifest.name.replacingOccurrences(of: "/", with: "-"), isDirectory: true)
         do {
             if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
@@ -220,6 +240,11 @@ enum ExtensionCatalog {
             let assets = source.appendingPathComponent("assets")
             if fm.fileExists(atPath: assets.path) {
                 try fm.copyItem(at: assets, to: destination.appendingPathComponent("assets"))
+            }
+            let nodeModules = source.appendingPathComponent("node_modules")
+            if fm.fileExists(atPath: nodeModules.path) {
+                try fm.copyItem(
+                    at: nodeModules, to: destination.appendingPathComponent("node_modules"))
             }
             try restoreExecutablePermissions(in: destination)
         } catch {

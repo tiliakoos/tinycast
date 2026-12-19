@@ -1,20 +1,17 @@
 import CoreGraphics
 import Foundation
 
-/// A user-defined window command: one size at one position, applied to the focused window.
-/// See docs/features/window-management.md#custom-sizes.
 struct CustomWindowSize: Codable, Hashable, Identifiable, Sendable {
     static let entryIDPrefix = "window-size:"
     static let sfSymbol = "macwindow.and.cursorarrow"
 
-    /// One axis's length, in the unit the user typed it in.
     struct Dimension: Codable, Hashable, Sendable {
         enum Unit: String, Codable, CaseIterable, Sendable {
             case points
             case percent
 
             /// Wider than any display for points, so a real size is never clipped at authoring.
-            var range: ClosedRange<Int> {
+            var range: ClosedRange<Double> {
                 switch self {
                 case .points: return 1...16_000
                 case .percent: return 1...100
@@ -27,18 +24,32 @@ struct CustomWindowSize: Codable, Hashable, Identifiable, Sendable {
                 case .percent: return "%"
                 }
             }
+
+            func inputValue(_ text: String) -> Double? {
+                if self == .points { return Int(text).map(Double.init) }
+                guard text.wholeMatch(of: /[+-]?[0-9]+(?:[.,][0-9]*)?/) != nil,
+                    let value = Double(text.replacing(",", with: ".")), value.isFinite
+                else { return nil }
+                return value
+            }
         }
 
-        var value: Int
+        var value: Double
         var unit: Unit
 
-        init(_ value: Int, _ unit: Unit) {
-            self.value = value.clamped(to: unit.range)
+        init(_ value: Double, _ unit: Unit) {
+            let clamped = min(max(unit.range.lowerBound, value), unit.range.upperBound)
+            self.value = unit == .points ? clamped.rounded() : clamped
             self.unit = unit
         }
 
+        static func numberText(_ value: Double) -> String {
+            Int(exactly: value).map(String.init) ?? String(value)
+        }
+
         var label: String {
-            unit == .points ? "\(value) pt" : "\(value)%"
+            let number = Self.numberText(value)
+            return unit == .points ? "\(number) pt" : "\(number)%"
         }
 
         /// The length this asks for inside `available`, never zero and never past it.
@@ -48,12 +59,15 @@ struct CustomWindowSize: Codable, Hashable, Identifiable, Sendable {
             return min(available, max(WindowLayoutGeometry.minimumLength, requested))
         }
 
-        /// The same length restated in `unit`, measured against `available`.
         func converted(to unit: Unit, in available: CGFloat) -> Dimension {
             guard unit != self.unit, available > 0 else { return Dimension(value, unit) }
-            let points = unit == .percent ? CGFloat(value) : CGFloat(value) * available / 100
-            let converted = unit == .percent ? points / available * 100 : points
-            return Dimension(Int(converted.rounded()), unit)
+            switch unit {
+            case .points:
+                return Dimension(value * available / 100, unit)
+            case .percent:
+                let percent = value / available * 100
+                return Dimension((percent * 10_000).rounded() / 10_000, unit)
+            }
         }
     }
 
@@ -108,10 +122,9 @@ struct CustomWindowSize: Codable, Hashable, Identifiable, Sendable {
 
     var entryID: String { Self.entryIDPrefix + id.uuidString.lowercased() }
 
-    /// The settings row's subtitle: what this size does, in one line.
     var summary: String {
         let base = "\(width.label) × \(height.label) · \(anchor.title)"
-        return offset == .zero ? base : "\(base) · Offset \(offset.x), \(offset.y) pt"
+        return offset == .zero ? base : String(localized: "\(base) · Offset \(offset.x), \(offset.y) pt")
     }
 
     static func id(fromEntryID entryID: String) -> UUID? {
@@ -169,9 +182,9 @@ enum CustomWindowSizeValidationError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .emptyName: return "Enter a name for the size."
-        case .duplicateName: return "A custom size with this name already exists."
-        case .invalidCharacter: return "Names cannot contain null characters."
+        case .emptyName: return String(localized: "Enter a name for the size.")
+        case .duplicateName: return String(localized: "A custom size with this name already exists.")
+        case .invalidCharacter: return String(localized: "Names cannot contain null characters.")
         }
     }
 }

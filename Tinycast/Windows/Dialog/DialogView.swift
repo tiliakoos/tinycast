@@ -24,6 +24,8 @@ struct DialogView: View {
     let request: DialogRequest
     let width: CGFloat
     let onChoose: (Int) -> Void
+    @FocusState private var focusedAction: Int?
+    @State private var tookFirstFocus = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: metrics.radius.panel, style: .continuous)
@@ -33,22 +35,28 @@ struct DialogView: View {
                     DialogSymbol(name: symbol, tone: request.tone)
                 }
 
-                VStack(alignment: .leading, spacing: metrics.spacing.sm) {
-                    Text(request.title)
-                        .font(metrics.typography.panelTitle)
-                    if let message = request.message {
-                        Text(message)
-                            .font(metrics.typography.rowTitle)
-                            .foregroundStyle(Theme.Colors.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                if case .raycastBackup(let height) = request.accessory {
+                    RaycastBackupNotice(title: request.title, screenHeight: height)
+                } else {
+                    VStack(alignment: .leading, spacing: metrics.spacing.sm) {
+                        Text(request.title)
+                            .font(metrics.typography.panelTitle)
+                        if let message = request.message {
+                            Text(message)
+                                .font(metrics.typography.rowTitle)
+                                .foregroundStyle(Theme.Colors.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
 
                 switch request.accessory {
                 case .volume(let volume): VolumeSlider(state: volume)
-                case .eventDraft(let draft): EventDraftFields(state: draft)
-                case .snippetArguments(let arguments): SnippetArgumentFields(state: arguments)
-                case nil: EmptyView()
+                case .snippetArguments(let arguments):
+                    SnippetArgumentFields(
+                        state: arguments, onSubmit: { onChoose(request.defaultIndex) })
+                case .clipboardText(let state): ClipboardEditField(state: state)
+                case nil, .raycastBackup: EmptyView()
                 }
             }
             .padding(.horizontal, metrics.spacing.xs)
@@ -56,11 +64,14 @@ struct DialogView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             actions
+                .onChange(of: focusedAction, initial: true) { _, action in
+                    redirectFirstFocus(action)
+                }
         }
         .padding(metrics.spacing.dialogInset)
         .frame(width: width, alignment: .leading)
         .background(Theme.Colors.panelScrim, in: shape)
-        .glassEffect(.regular, in: shape)
+        .background { Color.clear.glassEffect(.regular, in: shape) }
     }
 
     @ViewBuilder private var actions: some View {
@@ -76,19 +87,39 @@ struct DialogView: View {
         }
     }
 
+    /// AppKit gives first focus to the leading key view, but the ring must sit on ↵'s button.
+    private func redirectFirstFocus(_ action: Int?) {
+        guard action != nil, !tookFirstFocus else { return }
+        if let accessory = request.accessory {
+            guard case .raycastBackup = accessory else { return }
+        }
+        tookFirstFocus = true
+        focusedAction = request.defaultIndex
+    }
+
     private var actionButtons: some View {
         actionButtons(singleLine: false)
     }
 
     private func actionButtons(singleLine: Bool) -> some View {
         ForEach(visualOrder, id: \.self) { index in
-            DialogButton(
-                action: request.actions[index],
-                isDefault: index == request.defaultIndex,
-                keyCap: keyCap(for: index),
-                singleLine: singleLine,
-                onActivate: { onChoose(index) }
-            )
+            if case .raycastBackup = request.accessory,
+                index == RaycastBackupNotice.Choice.gotIt.rawValue
+            {
+                RaycastBackupNotice.GotItButton(
+                    title: request.actions[index].title, singleLine: singleLine
+                ) { onChoose(index) }
+                .focused($focusedAction, equals: index)
+            } else {
+                DialogButton(
+                    action: request.actions[index],
+                    isDefault: index == request.defaultIndex,
+                    shortcut: shortcut(for: index),
+                    singleLine: singleLine,
+                    onActivate: { onChoose(index) }
+                )
+                .focused($focusedAction, equals: index)
+            }
         }
     }
 
@@ -102,11 +133,12 @@ struct DialogView: View {
         request.actions[index].role == .cancel ? 0 : 1
     }
 
-    /// Only the two keys the panel handles are advertised, so a tooltip can't drift.
-    private func keyCap(for index: Int) -> String? {
-        if index == request.defaultIndex { return "↵" }
-        if index == request.cancelIndex { return "⎋" }
-        return nil
+    /// Only the keys the panel handles are advertised, so a tooltip can't drift.
+    private func shortcut(for index: Int) -> String {
+        if index == request.defaultIndex {
+            return request.accessory?.acceptsLineBreaks == true ? "⌘↵" : "↵"
+        }
+        return index == request.cancelIndex ? "esc" : ""
     }
 }
 
@@ -136,7 +168,7 @@ private struct DialogSymbol: View {
 private struct DialogButton: View {
     let action: DialogAction
     let isDefault: Bool
-    let keyCap: String?
+    let shortcut: String
     var singleLine = false
     let onActivate: () -> Void
 
@@ -147,7 +179,7 @@ private struct DialogButton: View {
                 .multilineTextAlignment(.center)
         }
         .buttonStyle(.modalAction(role))
-        .tooltip(keyCap: keyCap)
+        .help(shortcut)
     }
 
     private var role: ModalActionButtonStyle.Role {

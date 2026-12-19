@@ -1,9 +1,9 @@
+// Portions adapted from Rooms (MIT): https://github.com/saragordic/rooms/blob/main/LICENSE
 import AppKit
 // `@preconcurrency` downgrades AX diagnostics: `kAX…` are mutable C globals, but constant.
 @preconcurrency import ApplicationServices
 
-/// Every `AXUIElement` call in the feature. Shared, so the mover and the layout runner cannot
-/// disagree about what a window is or how one is written.
+/// Every `AXUIElement` call in the feature, so no two callers disagree on what a window is.
 @MainActor
 enum AXWindowAccess {
     /// A hung target must not stall main for the AX default. Per element, never inherited.
@@ -22,22 +22,24 @@ enum AXWindowAccess {
         return application
     }
 
-    /// The window a command acts on: focused, else main, else the first eligible one.
     static func targetWindow(in application: AXUIElement) -> AXUIElement? {
         for attribute in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
             if let window = element(application, attribute), isEligible(window) { return window }
         }
-        return windows(in: application).first(where: isEligible)
+        return try? windows(in: application).first(where: isEligible)
     }
 
-    /// Every window the app reports, unfiltered and in its own order.
-    static func windows(in application: AXUIElement) -> [AXUIElement] {
+    struct WindowListFailure: Error {
+        let status: AXError
+    }
+
+    /// Only a successful empty list can justify opening another window.
+    static func windows(in application: AXUIElement) throws(WindowListFailure) -> [AXUIElement] {
         var value: CFTypeRef?
-        guard
-            AXUIElementCopyAttributeValue(application, kAXWindowsAttribute as CFString, &value)
-                == .success,
-            let windows = value as? [AXUIElement]
-        else { return [] }
+        let status = AXUIElementCopyAttributeValue(application, kAXWindowsAttribute as CFString, &value)
+        guard status == .success, let windows = value as? [AXUIElement] else {
+            throw WindowListFailure(status: status == .success ? .failure : status)
+        }
         return windows
     }
 
@@ -48,11 +50,14 @@ enum AXWindowAccess {
         return frame(of: window) != nil
     }
 
-    static func isFullScreen(_ window: AXUIElement) -> Bool {
+    static func isFullScreen(_ window: AXUIElement) -> Bool { fullScreenState(window) == true }
+
+    /// Nil when the window does not answer, as a busy app mid-transition often does not.
+    static func fullScreenState(_ window: AXUIElement) -> Bool? {
         var value: CFTypeRef?
         guard
             AXUIElementCopyAttributeValue(window, fullScreenAttribute, &value) == .success
-        else { return false }
+        else { return nil }
         return (value as? Bool) ?? false
     }
 
@@ -63,27 +68,68 @@ enum AXWindowAccess {
             == .success
     }
 
-    /// Raises the window inside its app, then brings the app itself forward.
+    static func minimize(_ window: AXUIElement) -> Bool {
+        AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+            == .success
+    }
+
     static func focus(
         _ window: AXUIElement, in application: AXUIElement, of app: NSRunningApplication
     ) {
-        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-        // Belt and braces with `activate()`: an agent-policy app's request can be ignored.
-        AXUIElementSetAttributeValue(
-            application, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        guard Permissions.canControl(app),
+            AXUIElementPerformAction(window, kAXRaiseAction as CFString) != .apiDisabled,
+            AXUIElementSetAttributeValue(
+                application, kAXFrontmostAttribute as CFString, kCFBooleanTrue) != .apiDisabled
+        else { return }
         app.activate()
     }
+
+    /// Orders a window forward across apps: a raise alone reorders it only inside its own app.
+    static func raise(_ window: AXUIElement, in application: AXUIElement) {
+        AXUIElementSetAttributeValue(
+            application, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+    }
+
+    /// The fallback for an app that refuses `NSRunningApplication.hide()` or `unhide()`.
+    static func setHidden(_ hidden: Bool, application: AXUIElement) {
+        AXUIElementSetAttributeValue(
+            application, kAXHiddenAttribute as CFString, hidden ? kCFBooleanTrue : kCFBooleanFalse)
+    }
+
+    /// Web-based apps list no windows until this is on, and draw focus rings while it stays on.
+    static func setManualAccessibility(_ enabled: Bool, application: AXUIElement) {
+        AXUIElementSetAttributeValue(
+            application, "AXManualAccessibility" as CFString,
+            enabled ? kCFBooleanTrue : kCFBooleanFalse)
+    }
+
+    // MARK: - Window identity
+
+    /// The window server's number, which outlives any `AXUIElement`. See window-rooms.md.
+    static func windowID(of window: AXUIElement) -> UInt32? {
+        guard let copyWindowID else { return nil }
+        var id: CGWindowID = 0
+        return copyWindowID(window, &id) == .success && id != 0 ? id : nil
+    }
+
+    private typealias CopyWindowID =
+        @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+
+    /// Private, so resolved at run time: a macOS without it degrades to titles, never a crash.
+    private static let copyWindowID: CopyWindowID? = {
+        guard let symbol = dlsym(dlopen(nil, RTLD_NOW), "_AXUIElementGetWindow") else { return nil }
+        return unsafeBitCast(symbol, to: CopyWindowID.self)
+    }()
 
     // MARK: - Writing a frame
 
     /// The one write sequence, so a stubborn app lands the same way from any caller.
-    /// See docs/features/window-management.md#applying-a-placement.
     static func write(
         _ target: CGRect, anchor: WindowPlacementEngine.Anchor, to window: AXUIElement,
         current: CGRect, canResize: Bool, canvas: CGRect?
     ) -> CGRect? {
         guard canResize else {
-            // It refuses to resize, so place the size it has inside the slot and stop.
             var slot = anchor.place(current.size, in: target)
             if let canvas { slot = WindowPlacementEngine.clamped(slot, into: canvas) }
             guard setPosition(WindowPlacementEngine.rounded(slot).origin, on: window) else {

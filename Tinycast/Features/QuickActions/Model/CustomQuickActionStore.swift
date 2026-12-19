@@ -17,7 +17,7 @@ final class CustomQuickActionStore {
     }
 
     private static var defaultDirectory: URL {
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.tinycast.app"
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.abueammar.tinycast"
         return FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(bundleID, isDirectory: true)
@@ -37,10 +37,6 @@ final class CustomQuickActionStore {
 
     func action(id: UUID) -> CustomQuickAction? {
         actions.first { $0.id == id }
-    }
-
-    func action(entryID: String) -> CustomQuickAction? {
-        CustomQuickAction.id(fromEntryID: entryID).flatMap(action)
     }
 
     @discardableResult

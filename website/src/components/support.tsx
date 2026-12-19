@@ -1,40 +1,45 @@
 import { site } from "../data/site";
+import { supportHero } from "../data/support";
+import { cn } from "../lib/cn";
+import { reveal } from "../lib/reveal";
 import { Button } from "./ui/button";
+import { sectionPaddingY } from "./ui/section";
 import { GitHubLogo, Logo, SupportIcon } from "./ui/icon";
 
-// The mark alone on a violet glow, so the page ends on the brand.
-function GlowingMark() {
-  return (
-    <span className="relative mx-auto flex size-28 items-center justify-center sm:size-32">
-      <span
-        aria-hidden="true"
-        className="mark-bloom pointer-events-none absolute -inset-32"
-      />
-      <Logo size={72} className="relative" />
-    </span>
-  );
-}
+// Large from sm up; on a phone the large size crowds the two buttons onto their own lines.
+const buttonClass = "rounded-xl max-sm:h-10 max-sm:px-4 max-sm:text-small";
 
 export function Support() {
   return (
-    <section id="support" className="px-4 pb-24 pt-24 text-center sm:px-10 ">
-      <div aria-hidden="true">
-        <GlowingMark />
-      </div>
-      <h2 className="mx-auto mt-14 max-w-2xl text-closing">
-        Enjoying Tinycast?
+    <section
+      id="support"
+      className={cn(
+        "flex flex-col items-center px-4 text-center sm:px-10",
+        sectionPaddingY,
+        // The last section has no neighbour below to add its own padding, so it doubles its own.
+        "pb-24 sm:pb-32",
+      )}
+      {...reveal("content")}
+    >
+      <Logo size={72} className="max-sm:h-auto max-sm:w-14" />
+      <h2 className="mt-5 font-rounded sm:mt-6 text-display text-fg">
+        {supportHero.title}
       </h2>
-      <p className="mx-auto mt-4 max-w-lg text-pretty text-body-lg text-fg-muted">
-        Tinycast is free and open source, and it stays that way. If you would
-        like to support its development, you can chip in. Entirely optional.
+      <p className="mt-4 max-w-2xl text-pretty text-body-lg text-fg-muted sm:text-subheading">
+        {supportHero.intro}
       </p>
-      <div className="mt-8 flex flex-wrap justify-center gap-3">
-        <Button href={site.support} size="lg">
+      <div className="mt-6 flex flex-wrap justify-center gap-2 sm:mt-8 sm:gap-3">
+        <Button href={site.support} size="lg" className={buttonClass}>
           <SupportIcon size={18} />
-          Support development
+          Support Tinycast
         </Button>
-        <Button href={site.repo} variant="ghost" size="lg">
-          <GitHubLogo size={16} />
+        <Button
+          href={site.repo}
+          variant="outline"
+          size="lg"
+          className={buttonClass}
+        >
+          <GitHubLogo size={17} />
           Star on GitHub
         </Button>
       </div>

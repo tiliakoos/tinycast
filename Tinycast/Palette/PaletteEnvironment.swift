@@ -17,6 +17,7 @@ extension View {
             .environment(core)
             .environment(core.settings)
             .environment(core.palette)
+            .environment(core.widgets)
             .environment(core.appIndex)
             .environment(core.clipboardStore)
             .environment(core.favorites)
@@ -39,5 +40,7 @@ extension View {
             .environment(core.extensions)
             .environment(core.calendarStore)
             .environment(core.meetingClock)
+            .environment(core.updateCoordinator)
+            .motionScope()
     }
 }

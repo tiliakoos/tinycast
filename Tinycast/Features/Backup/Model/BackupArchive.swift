@@ -2,18 +2,16 @@ import AppleArchive
 import Foundation
 import System
 
-/// Seals a `BackupBundle` directory into one `.tinycast` file, and opens one back up.
 enum BackupArchive {
-    static let fileExtension = "tinycast"
-
     enum ArchiveError: LocalizedError, Equatable {
         case cannotWrite
         case cannotRead
 
         var errorDescription: String? {
             switch self {
-            case .cannotWrite: return "Couldn't write the backup file."
-            case .cannotRead: return "This file isn't a Tinycast backup, or it's damaged."
+            case .cannotWrite: return String(localized: "Couldn't write the backup file.")
+            case .cannotRead:
+                return String(localized: "This file isn't a Tinycast backup, or it's damaged.")
             }
         }
     }
@@ -91,7 +89,7 @@ enum BackupArchive {
     }
 
     /// Skips any entry naming an absolute path or `..`, so a hostile archive cannot escape.
-    private static func containedEntry(
+    static func containedEntry(
         _ message: ArchiveHeader.EntryMessage, _ path: FilePath,
         _ data: ArchiveHeader.EntryFilterData?
     ) -> ArchiveHeader.EntryMessageStatus {

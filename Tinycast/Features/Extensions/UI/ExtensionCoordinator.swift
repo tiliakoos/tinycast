@@ -35,12 +35,11 @@ final class ExtensionCoordinator {
         Task { await extensions.setEnabled(settings.extensionsEnabled) }
     }
 
-    /// Also consent to run third-party JavaScript, so it asks before it starts.
+    /// Also consent to run third-party JavaScript, so it asks; the switch's track starts them.
     func setExtensionsEnabled(_ enabled: Bool) {
         guard enabled != settings.extensionsEnabled else { return }
         guard enabled else {
             settings.extensionsEnabled = false
-            Task { await extensions.setEnabled(false) }
             return
         }
 
@@ -48,17 +47,18 @@ final class ExtensionCoordinator {
         Task {
             guard
                 await core.confirm(
-                    title: "Enable extensions?",
-                    message:
-                        "Extensions are third-party JavaScript, run on this Mac. A running command "
-                        + "holds a JavaScript engine in memory until you leave it — expect Tinycast "
-                        + "to use noticeably more RAM while one is open.",
-                    symbol: "puzzlepiece.extension", confirmTitle: "Enable", tone: .neutral,
-                    confirmRole: .standard)
+                    title: String(localized: "Enable extensions?"),
+                    message: String(
+                        localized: """
+                            Extensions are third-party JavaScript, run on this Mac. A running command \
+                            holds a JavaScript engine in memory until you leave it — expect Tinycast \
+                            to use noticeably more RAM while one is open.
+                            """),
+                    symbol: "puzzlepiece.extension", confirmTitle: String(localized: "Enable"),
+                    tone: .neutral, confirmRole: .standard)
             else { return }
 
             settings.extensionsEnabled = true
-            await extensions.setEnabled(true)
         }
     }
 
@@ -71,32 +71,53 @@ final class ExtensionCoordinator {
         guard settings.extensionsEnabled,
             let entry = extensions.launcherEntry(forEntryID: entryID)
         else { return }
+        // The shortcut's second press closes its command, as a mode command's does.
+        if paletteCoordinator.isShowing(.extensionCommand),
+            extensions.running == ExtensionCommandRef(entryID: entryID)
+        {
+            paletteCoordinator.hidePalette()
+            return
+        }
         runExtensionCommand(entry)
+    }
+
+    /// The link Copy Deeplink gives an extension row; extensions alone know their URL shape.
+    func deepLink(forEntryID entryID: String, arguments: [String: String]) -> URL? {
+        guard let ref = ExtensionCommandRef(entryID: entryID) else { return nil }
+        return ExtensionDeepLink.url(
+            extensionName: ref.extensionName, commandName: ref.commandName, arguments: arguments,
+            scheme: AppURLScheme.current)
     }
 
     /// A `raycast://extensions/…` link: the same command the launcher would run, by slug.
     func runDeepLink(_ link: ExtensionDeepLink) {
         guard settings.extensionsEnabled else {
-            core.showMessage("Extensions are disabled — enable them in Settings", tone: .danger)
+            core.showMessage(
+                String(localized: "Extensions are disabled — enable them in Settings"), tone: .danger)
             return
         }
         guard let (owner, command) = extensions.resolve(link) else {
-            core.showMessage("No installed extension provides '\(link.commandName)'", tone: .danger)
-            return
-        }
-        guard command.mode.isSupported else {
             core.showMessage(
-                command.mode.unsupportedReason ?? "This command isn't supported yet", tone: .danger)
+                String(localized: "No installed extension provides '\(link.commandName)'"), tone: .danger)
             return
         }
         run(
             owner, command: command, arguments: link.arguments, fallbackText: link.fallbackText,
-            launchType: link.launchType)
+            launchType: link.launchType, launchContext: link.launchContext)
     }
 
     // MARK: - Managing one extension from the launcher
 
-    /// Opens Settings on the extension a launcher row belongs to.
+    func showStoreInstall(_ install: ExtensionDeepLink.StoreInstall) {
+        paletteCoordinator.hidePalette(restoreFocus: false)
+        if settings.extensionsEnabled { core.pendingExtensionStoreInstall = install }
+        settingsCoordinator.showSettings(tab: .extensions)
+        if !settings.extensionsEnabled {
+            core.showMessage(
+                String(localized: "Extensions are disabled — enable them in Settings"), tone: .danger)
+        }
+    }
+
     func showExtensionSettings(for app: AppEntry) {
         guard let (owner, _) = extensions.resolve(app) else { return }
         showExtensionSettings(for: owner)
@@ -112,39 +133,41 @@ final class ExtensionCoordinator {
         paletteCoordinator.hidePalette(restoreFocus: false)
         NSApp.activate(ignoringOtherApps: true)
         Task {
-            guard
-                await core.confirm(
-                    title: "Uninstall \(owner.title)?",
-                    message:
-                        "Removes the extension and everything it stored — its preferences, its cache "
-                        + "and its own files. Its commands leave the launcher.",
-                    symbol: "trash", confirmTitle: "Uninstall")
-            else { return }
+            guard await confirmsUninstall(owner) else { return }
             await extensions.uninstall(owner)
         }
     }
 
-    /// Destructive: an orphaned support directory is an extension's own files, so it asks first.
-    func confirmCleanup(_ report: ExtensionCleanup.Report) async {
-        guard !report.isEmpty else { return }
-        let size = ExtensionCleanup.formatted(bytes: report.bytes)
-        guard
-            await core.confirm(
-                title: "Clean up \(size)?",
-                message:
-                    "Removes build files left by an interrupted install, and the storage of "
-                    + "extensions that are no longer installed. Installed extensions are untouched.",
-                symbol: "trash", confirmTitle: "Clean Up")
-        else { return }
+    /// The question alone, so Settings' process can ask it and leave the uninstall to the main app.
+    func confirmsUninstall(_ owner: InstalledExtension) async -> Bool {
+        await core.confirm(
+            title: String(localized: "Uninstall \(owner.title)?"),
+            message: core.cloudSyncCoordinator.syncs(.extensions)
+                ? String(
+                    localized: """
+                        Removes the extension and everything it stored — its preferences, its \
+                        cache and its own files — on this Mac and your other Macs.
+                        """)
+                : String(
+                    localized: """
+                        Removes the extension and everything it stored — its preferences, its cache \
+                        and its own files. Its commands leave the launcher.
+                        """),
+            symbol: "trash", confirmTitle: String(localized: "Uninstall"))
+    }
 
-        let installed = Set(extensions.installed.map(\.manifest.name))
-        let roots = ExtensionCleanup.defaultRoots()
-        let freed = await Task.detached(priority: .userInitiated) {
-            ExtensionCleanup.clean(installed: installed, in: roots)
-        }.value
-        core.showMessage(
-            freed.isEmpty
-                ? "Nothing to clean up" : "Reclaimed \(ExtensionCleanup.formatted(bytes: freed.bytes))")
+    /// Destructive: an orphaned support directory is an extension's own files, so it asks first.
+    func confirmsCleanup(_ report: ExtensionCleanup.Report) async -> Bool {
+        guard !report.isEmpty else { return false }
+        let size = ExtensionCleanup.formatted(bytes: report.bytes)
+        return await core.confirm(
+            title: String(localized: "Clean up \(size)?"),
+            message: String(
+                localized: """
+                    Removes build files left by an interrupted install, and the storage of \
+                    extensions that are no longer installed. Installed extensions are untouched.
+                    """),
+            symbol: "trash", confirmTitle: String(localized: "Clean Up"))
     }
 
     /// What no index prunes: left behind, these key a shortcut or a rank to a vanished command.
@@ -161,15 +184,41 @@ final class ExtensionCoordinator {
     }
 
     /// A view command takes over the palette; a no-view command closes it and runs headless.
-    func runExtensionCommand(_ app: AppEntry, arguments: [String: String] = [:]) {
+    func runExtensionCommand(
+        _ app: AppEntry, arguments: [String: String] = [:], fallbackText: String? = nil,
+        launchType: ExtensionLaunchType = .userInitiated,
+        launchContext: [String: RenderValue] = [:]
+    ) {
         guard let (owner, command) = extensions.resolve(app) else { return }
-        run(owner, command: command, arguments: arguments)
+        run(
+            owner, command: command, arguments: arguments, fallbackText: fallbackText,
+            launchType: launchType, launchContext: launchContext)
     }
 
     private func run(
         _ owner: InstalledExtension, command: ExtensionCommand, arguments: [String: String],
-        fallbackText: String? = nil, launchType: ExtensionLaunchType = .userInitiated
+        fallbackText: String? = nil, launchType: ExtensionLaunchType = .userInitiated,
+        launchContext: [String: RenderValue] = [:]
     ) {
+        let missing = extensions.storage.missingRequiredPreferences(
+            extension: owner.manifest.name,
+            schemas: owner.manifest.preferences + command.preferences)
+        if launchType == .userInitiated, command.mode != .view, !missing.isEmpty {
+            Task {
+                guard
+                    await core.confirm(
+                        title: owner.manifest.title,
+                        message: ExtensionLaunchError.missingPreferences(missing).localizedDescription,
+                        symbol: "puzzlepiece.extension",
+                        confirmTitle: String(localized: "Configure Extension"),
+                        tone: .neutral, confirmRole: .standard),
+                    extensions.isEnabled,
+                    let installed = extensions.extensionNamed(owner.manifest.name)
+                else { return }
+                showExtensionSettings(for: installed)
+            }
+            return
+        }
         switch command.mode {
         case .view:
             // Switch the palette over first, so the launching state is what the user sees.
@@ -178,20 +227,24 @@ final class ExtensionCoordinator {
             if !paletteCoordinator.isVisible {
                 paletteCoordinator.showPalette(mode: .extensionCommand)
             }
+            if let fallbackText, !fallbackText.isEmpty { palette.query = fallbackText }
         case .noView, .menuBar:
             // A no-view command's own HUD is the feedback, so the palette gets out of the way.
-            paletteCoordinator.hidePalette(restoreFocus: false)
+            if launchType == .userInitiated { paletteCoordinator.hidePalette(restoreFocus: false) }
         }
         Task {
             await extensions.run(
                 owner, command: command, arguments: arguments, fallbackText: fallbackText,
-                launchType: launchType)
+                launchType: launchType, launchContext: launchContext)
         }
     }
 
-    /// The arguments a row declares, or nil — what decides whether the header shows inline fields.
-    func commandArguments(for entry: AppEntry?) -> [ExtensionCommandArgument]? {
-        guard let entry, entry.kind == .extensionCommand,
+    func setMenuBarEnabled(_ enabled: Bool, reference: ExtensionCommandRef) {
+        extensions.setMenuBarEnabled(enabled, reference: reference)
+    }
+
+    func commandArguments(for entry: AppEntry) -> [ExtensionCommandArgument]? {
+        guard entry.kind == .extensionCommand,
             let (_, command) = extensions.resolve(entry), !command.arguments.isEmpty
         else { return nil }
         return command.arguments
@@ -216,15 +269,13 @@ final class ExtensionCoordinator {
 
     func showExtensionSettings(for owner: InstalledExtension) {
         paletteCoordinator.hidePalette(restoreFocus: false)
-        settingsCoordinator.showSettings(tab: .extensions)
-        NotificationCenter.default.post(
-            name: .tinycastSelectExtension, object: owner.manifest.name)
+        settingsCoordinator.showSettings(
+            tab: .extensions, revealing: .row(.extensionsInstalled, owner.manifest.name))
     }
 
     // MARK: - Host callbacks, routed here so the manager never touches a window itself
 
-    /// The same recorded target the clipboard and emoji paste paths use.
-    var pasteTarget: NSRunningApplication? { paletteCoordinator.targetApp }
+    var targetApp: NSRunningApplication? { paletteCoordinator.targetApp }
 
     /// `getApplications()` reports what the launcher itself indexes, so the two never disagree.
     var applicationURLs: [URL] { SearchScopes.appBundles(in: settings.searchScopes) }
@@ -232,8 +283,7 @@ final class ExtensionCoordinator {
     /// True while the palette is on screen — a toast has somewhere to render only then.
     var isPaletteVisible: Bool { paletteCoordinator.isVisible }
 
-    /// True while an OAuth authorization flow is actively awaiting callback.
-    var isAuthorizing: Bool { extensions.isAuthorizing }
+    func dismissForPaste() -> InjectionTarget? { paletteCoordinator.dismissForPaste() }
 
     func closeMainWindow() {
         paletteCoordinator.hidePalette(restoreFocus: false)
@@ -246,6 +296,17 @@ final class ExtensionCoordinator {
 
     func clearSearchBar() {
         palette.query = ""
+    }
+
+    var extensionSearch: ExtensionSearchState.Screen? {
+        guard palette.mode == .extensionCommand else { return nil }
+        return ExtensionSearchState.Screen(query: palette.query, selection: palette.selection)
+    }
+
+    func showExtensionSearch(_ search: ExtensionSearchState.Screen, tree: RenderTree) {
+        let count = ExtensionScreen(tree: tree, query: search.query).items.count
+        palette.query = search.query
+        palette.selection = min(max(search.selection, 0), max(count - 1, 0))
     }
 
     /// Its own window: a no-view command closes the palette before the pill is done.
@@ -264,9 +325,4 @@ final class ExtensionCoordinator {
             confirmRole: alert.isDestructive ? .destructive : .standard,
             dismissTitle: alert.dismissTitle)
     }
-}
-
-extension Notification.Name {
-    /// Carries an extension's name so the Settings pane can select it once shown.
-    static let tinycastSelectExtension = Notification.Name("tinycastSelectExtension")
 }

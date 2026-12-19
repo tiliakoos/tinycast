@@ -1,13 +1,11 @@
 import SwiftUI
 
-/// Maps Raycast's `Icon` / `Color` / `Image.ImageLike` values onto what the palette can draw.
 extension EnvironmentValues {
     /// Derived, not stored, so a `{light, dark}` icon follows the surface it is drawn on.
     var isDarkAppearance: Bool { colorScheme == .dark }
 }
 
 enum ExtensionImage {
-    /// A resolved icon: a symbol, an image file, a Finder icon, a URL, or a bare glyph.
     enum Source: Equatable {
         case symbol(String)
         case file(String)
@@ -36,9 +34,7 @@ enum ExtensionImage {
         guard let value else { return nil }
         switch value {
         case .string(let text):
-            guard let source = source(from: text, assetsPath: assetsPath, isDark: isDark) else {
-                return nil
-            }
+            guard let source = source(from: text, assetsPath: assetsPath) else { return nil }
             return Resolved(source: source)
         case .object(let fields):
             // Raycast's icon-with-tooltip form; unwrap only when it looks like one.
@@ -91,7 +87,7 @@ enum ExtensionImage {
     ) -> Source? {
         switch value {
         case .string(let text):
-            return source(from: text, assetsPath: assetsPath, isDark: isDark)
+            return source(from: text, assetsPath: assetsPath)
         case .object(let fields):
             if let path = fields["fileIcon"]?.stringValue, !path.isEmpty {
                 return .fileIcon((path as NSString).expandingTildeInPath)
@@ -103,7 +99,7 @@ enum ExtensionImage {
         }
     }
 
-    private static func source(from text: String, assetsPath: String?, isDark: Bool) -> Source? {
+    private static func source(from text: String, assetsPath: String?) -> Source? {
         guard !text.isEmpty else { return nil }
         // Icon enum values all carry the `-16` suffix Raycast's generated enum uses.
         if text.hasSuffix("-16") {
@@ -121,7 +117,6 @@ enum ExtensionImage {
         if let assetsPath, text.contains(".") {
             return .file((assetsPath as NSString).appendingPathComponent(text))
         }
-        // Anything else short enough to be an emoji or a couple of initials is drawn as a glyph.
         return text.count <= 4 ? .glyph(text) : nil
     }
 
@@ -260,7 +255,6 @@ enum ExtensionImage {
         "window": "macwindow", "wrench-screwdriver": "wrench.and.screwdriver", "xmark": "xmark",
         "xmark-circle": "xmark.circle", "xmark-circle-filled": "xmark.circle.fill",
         "xmark-top-right-square": "xmark.square",
-        // Every value was checked: an unknown name draws a placeholder.
         "airplane-filled": "airplane", "airplane-landing": "airplane.arrival",
         "airplane-takeoff": "airplane.departure",
         "alarm-ringing": "bell.and.waves.left.and.right.fill", "align-centre": "text.aligncenter",
@@ -397,7 +391,7 @@ struct ExtensionIconView: View {
     private var content: some View {
         switch resolved?.source {
         case .symbol(let name):
-            Image(systemName: name)
+            Image(systemName: SystemSymbolName.resolve(name, isDark: isDark))
                 .font(
                     .system(
                         size: usesMenuSymbolStyle

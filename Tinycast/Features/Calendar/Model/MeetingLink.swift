@@ -1,6 +1,5 @@
 import Foundation
 
-/// A meeting's join link and the service behind it, read out of the event's own text.
 struct MeetingLink: Hashable, Sendable {
     let provider: Provider
     let url: URL
@@ -27,14 +26,14 @@ struct MeetingLink: Hashable, Sendable {
         return fallback
     }
 
-    static func detect(in text: String) -> MeetingLink? {
-        detect(fields: [text])
+    static func accountAddress(of participantURL: URL, isCurrentUser: Bool) -> String? {
+        isCurrentUser ? address(of: participantURL) : nil
     }
 
     /// EventKit's `mailto:` participant URLs are opaque: `path` sees nothing, only the string does.
-    static func accountAddress(of participantURL: URL, isCurrentUser: Bool) -> String? {
+    static func address(of participantURL: URL) -> String? {
         let string = participantURL.absoluteString
-        guard isCurrentUser, string.lowercased().hasPrefix("mailto:") else { return nil }
+        guard string.lowercased().hasPrefix("mailto:") else { return nil }
         let raw = string.dropFirst("mailto:".count)
         let address = raw.removingPercentEncoding ?? String(raw)
         guard address.contains("@") else { return nil }
@@ -51,7 +50,7 @@ struct MeetingLink: Hashable, Sendable {
     }
 
     private static let terminators: Set<Character> = [
-        " ", "\t", "\n", "\r", "\"", "'", "<", ">", "«", "»", "\u{00A0}"
+        " ", "\t", "\n", "\r", "\r\n", "\"", "'", "<", ">", "«", "»", "\u{00A0}"
     ]
     private static let trailingNoise: Set<Character> = [".", ",", ";", ":", ")", "]", "}", "!", "?"]
 
@@ -92,6 +91,7 @@ extension MeetingLink {
         case gotoMeeting
         case blueJeans
         case skype
+        case telemost
         /// Any other http(s) link the event carries — joinable, just not identifiable.
         case generic
 
@@ -107,7 +107,8 @@ extension MeetingLink {
             case .gotoMeeting: return "GoTo Meeting"
             case .blueJeans: return "BlueJeans"
             case .skype: return "Skype"
-            case .generic: return "Meeting Link"
+            case .telemost: return "Yandex Telemost"
+            case .generic: return String(localized: "Meeting Link")
             }
         }
 
@@ -125,7 +126,8 @@ extension MeetingLink {
             .chime: ["chime.aws"],
             .gotoMeeting: ["gotomeeting.com", "gotomeet.me", "app.goto.com"],
             .blueJeans: ["bluejeans.com"],
-            .skype: ["join.skype.com"]
+            .skype: ["join.skype.com"],
+            .telemost: ["telemost.yandex.ru", "telemost.yandex.com", "telemost.360.yandex.ru"]
         ]
 
         init?(host: String) {
@@ -146,6 +148,8 @@ extension MeetingLink {
                 return segments.count == 1 && segments[0] != "tel"
             case .teams:
                 return segments.contains("meetup-join") || segments.contains("meet")
+            case .telemost:
+                return segments.first == "j" && segments.count > 1
             case .webex, .jitsi, .whereby, .chime, .gotoMeeting, .blueJeans, .skype, .generic:
                 return !segments.isEmpty
             }

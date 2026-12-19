@@ -2,7 +2,6 @@ import Foundation
 
 /// Presets and typed dates ("tomorrow at 10am"); the clock and calendar are injected.
 enum ExtensionDateExpression {
-    /// One row of the picker: a name, the date it means, and how that date reads.
     struct Suggestion: Equatable, Identifiable {
         let title: String
         /// nil clears the field, which is what "No Date" means.
@@ -13,11 +12,13 @@ enum ExtensionDateExpression {
         var id: String { title }
     }
 
-    /// What the picker opens with, before anything is typed.
-    static func presets(now: Date, calendar: Calendar, includesTime: Bool) -> [Suggestion] {
-        var rows: [Suggestion] = [Suggestion(title: "No Date", date: nil, detail: nil)]
+    private static func presets(now: Date, calendar: Calendar) -> [Suggestion] {
+        var rows: [Suggestion] = [Suggestion(title: String(localized: "No Date"), date: nil, detail: nil)]
         let today = calendar.startOfDay(for: now)
-        let offsets: [(String, Int)] = [("Today", 0), ("Tomorrow", 1), ("Yesterday", -1)]
+        let offsets: [(String, Int)] = [
+            (String(localized: "Today"), 0), (String(localized: "Tomorrow"), 1),
+            (String(localized: "Yesterday"), -1)
+        ]
         for (title, days) in offsets {
             guard let date = calendar.date(byAdding: .day, value: days, to: today) else { continue }
             rows.append(
@@ -30,16 +31,14 @@ enum ExtensionDateExpression {
             rows.append(
                 Suggestion(title: name, date: date, detail: detail(for: date, calendar: calendar)))
         }
-        _ = includesTime
         return rows
     }
 
-    /// Rows for what has been typed: the parse of it first, then the presets it matches.
     static func suggestions(
         query: String, now: Date, calendar: Calendar, includesTime: Bool
     ) -> [Suggestion] {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
-        let presets = presets(now: now, calendar: calendar, includesTime: includesTime)
+        let presets = presets(now: now, calendar: calendar)
         guard !trimmed.isEmpty else { return presets }
 
         var rows: [Suggestion] = []
@@ -62,8 +61,7 @@ enum ExtensionDateExpression {
         let lowered = expression.lowercased().trimmingCharacters(in: .whitespaces)
         guard !lowered.isEmpty else { return nil }
 
-        // The time rides on whatever day the rest of the phrase resolves to.
-        let (dayPhrase, time) = splitTime(lowered, calendar: calendar)
+        let (dayPhrase, time) = splitTime(lowered)
         guard let day = parseDay(dayPhrase, now: now, calendar: calendar) else { return nil }
         guard let time else { return day }
         return calendar.date(
@@ -157,13 +155,12 @@ enum ExtensionDateExpression {
     }
 
     /// Splits "<day phrase> at <time>" and also catches a trailing bare "10am".
-    private static func splitTime(_ phrase: String, calendar: Calendar) -> (String, Time?) {
+    private static func splitTime(_ phrase: String) -> (String, Time?) {
         if let range = phrase.range(of: " at ") {
             let day = String(phrase[phrase.startIndex..<range.lowerBound])
             let rest = String(phrase[range.upperBound...])
             return (day, parseTime(rest))
         }
-        // A phrase ending in a time, with no "at" — "tomorrow 10am".
         let words = phrase.split(separator: " ").map(String.init)
         if let last = words.last, let time = parseTime(last), words.count > 1 {
             return (words.dropLast().joined(separator: " "), time)
@@ -226,7 +223,6 @@ enum ExtensionDateExpression {
         return nil
     }
 
-    /// How a resolved date reads in the picker's trailing column.
     static func detail(
         for date: Date, calendar: Calendar, includesTime: Bool = false
     ) -> String {

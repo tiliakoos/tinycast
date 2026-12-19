@@ -8,7 +8,6 @@ struct QuickActionsSettingsView: View {
     @Environment(QuickActionSettingsStore.self) private var store
     @Environment(CustomQuickActionStore.self) private var customActions
     @Environment(AISettingsStore.self) private var aiSettings
-    @Environment(VisibilityStore.self) private var visibility
 
     /// Polled like the Permissions pane: the grant lands in System Settings, which sends nothing.
     @State private var isTrusted = Permissions.isAccessibilityTrusted()
@@ -20,19 +19,24 @@ struct QuickActionsSettingsView: View {
         Form {
             Section {
                 Toggle(isOn: enabledBinding) {
-                    SettingsRowTitle(.quickActionsQuickActions, "Enable Quick Actions")
-                    Text("Act on selected text. Nothing is read until you press a shortcut.")
+                    SettingsFeatureToggleLabel(
+                        anchor: .quickActionsQuickActions, title: "Enable Quick Actions",
+                        subtitle: "Act on selected text. Nothing is read until you press a shortcut.")
                 }
                 if appSettings.quickActionsEnabled, !isTrusted {
                     // Every shortcut fails without it; better said here than found one press later.
-                    SettingsRow(
-                        title: "Accessibility permission required",
-                        subtitle: "Needed to read your selection."
-                    ) {
+                    HStack(alignment: .center, spacing: Theme.Spacing.lg) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(Theme.Colors.destructive)
+                            .foregroundStyle(.orange)
                             .frame(width: Theme.Size.settingsRowIcon)
-                    } trailing: {
+                        VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
+                            Text(Permissions.appControlRequired)
+                                .foregroundStyle(.orange)
+                            Text("Needed to read your selection.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: Theme.Spacing.lg)
                         Button("Open System Settings") { Permissions.openAccessibilitySettings() }
                     }
                 }
@@ -88,8 +92,7 @@ struct QuickActionsSettingsView: View {
             ForEach(BuiltInQuickAction.allCases, content: builtInRow)
             ForEach(customActions.actions) { action in
                 SettingsRow(title: action.name, subtitle: subtitle(for: .custom(action))) {
-                    SymbolImage(name: action.symbol, size: Theme.Size.quickActionHeaderIcon)
-                        .frame(width: Theme.Size.settingsRowIcon)
+                    SettingsSymbolTile(symbol: action.symbol, tint: SettingsTab.quickActions.tint)
                 } trailing: {
                     editButton(title: action.name) {
                         customEditing = CustomQuickActionEditRequest(action: action)
@@ -97,7 +100,7 @@ struct QuickActionsSettingsView: View {
                     AliasField(key: action.entryID, name: action.name)
                     ShortcutRecorder(action: .quickAction(id: action.id), isQuiet: true)
                     resultPicker(title: action.name, selection: previewBinding(action))
-                    launcherToggle(title: action.name, entry: AppEntry(action))
+                    LauncherVisibilityToggle(entry: AppEntry(action))
                 }
             }
             Button {
@@ -117,18 +120,16 @@ struct QuickActionsSettingsView: View {
     private func builtInRow(_ action: BuiltInQuickAction) -> some View {
         let entry = CommandCatalog.entry(for: CommandID(action))
         return SettingsRow(title: action.title, subtitle: subtitle(for: .builtIn(action))) {
-            Image(systemName: action.symbol)
-                .frame(width: Theme.Size.settingsRowIcon)
+            SettingsSymbolTile(symbol: action.symbol, tint: CommandID(action).tint)
         } trailing: {
             if !action.usesTranslationFramework {
                 editButton(title: action.title) { editingAction = action }
             }
-            // The four left the Commands pane with their kind, and its alias field with it.
             if let entry { AliasField(entry: entry) }
             ShortcutRecorder(action: .command(CommandID(action)), isQuiet: true)
             resultPicker(title: action.title, selection: previewBinding(action))
                 .disabled(action.alwaysPreviews)
-            if let entry { launcherToggle(title: action.title, entry: entry) }
+            if let entry { LauncherVisibilityToggle(entry: entry) }
         }
     }
 
@@ -149,14 +150,6 @@ struct QuickActionsSettingsView: View {
         .labelsHidden()
         .fixedSize()
         .accessibilityLabel("What \(title) does with its result")
-    }
-
-    private func launcherToggle(title: String, entry: AppEntry) -> some View {
-        Toggle("", isOn: launcherBinding(entry))
-            .labelsHidden()
-            .toggleStyle(.checkbox)
-            .launcherVisibilityHelp()
-            .accessibilityLabel("Show \(title) in launcher")
     }
 
     private var modelSection: some View {
@@ -202,7 +195,7 @@ struct QuickActionsSettingsView: View {
 
     private func subtitle(for action: QuickAction) -> String? {
         let details = [
-            action.alwaysPreviews ? "Always shown in a panel" : nil,
+            action.alwaysPreviews ? String(localized: "Always shown in a panel") : nil,
             store.modelOverride(for: action).map(routeTitle)
         ].compactMap(\.self)
         return details.isEmpty ? nil : details.joined(separator: " · ")
@@ -230,12 +223,6 @@ struct QuickActionsSettingsView: View {
         Binding(
             get: { action.previewsResult },
             set: { core.quickActionCoordinator.setPreviewsResult($0, id: action.id) })
-    }
-
-    private func launcherBinding(_ entry: AppEntry) -> Binding<Bool> {
-        Binding(
-            get: { visibility.isItemVisible(entry) },
-            set: { visibility.setItemVisible($0, for: entry) })
     }
 
     private var languageBinding: Binding<String> {

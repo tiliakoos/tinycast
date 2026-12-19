@@ -10,28 +10,28 @@ struct InlineArgument: Equatable {
     var isOptional = false
 }
 
-/// The inline argument fields beside the search field, one per argument the row declares.
 struct InlineArgumentFields: View {
     @Environment(\.metrics) private var metrics
     let arguments: [InlineArgument]
     /// The row's glyph, anchoring the strip to it; nil where that row is already listed.
     let symbol: String?
+    let tint: IconTint?
     /// Binding factory keyed by argument id — the values live in `PaletteState.commandArguments`.
     let value: (String) -> Binding<String>
     @FocusState.Binding var focused: String?
     /// A field with options is chosen, not typed, so it hands the palette its menu instead.
     let openOptions: (String) -> Void
-    /// ↵ from inside a field acts like ↵ on the row itself.
     let onSubmit: () -> Void
     /// Fields the caret has left behind. Nothing is owed until one was visited and not answered.
     @State private var visited: Set<String> = []
 
     var body: some View {
         HStack(spacing: metrics.spacing.xs) {
-            if let symbol {
-                Image(nsImage: IconCache.symbolIcon(named: symbol))
-                    .resizable()
+            if let symbol, let tint {
+                IconTile(symbol: symbol, tint: tint, extent: IconCache.appIconBody)
                     .frame(width: Self.height(metrics), height: Self.height(metrics))
+            } else if let symbol {
+                ResultRowSymbol(name: symbol)
             }
             ForEach(arguments, id: \.id) { argument in
                 let isOwed = !argument.isOptional && visited.contains(argument.id)
@@ -59,7 +59,7 @@ struct InlineArgumentFields: View {
         }
     }
 
-    static func height(_ metrics: InterfaceMetrics) -> CGFloat { metrics.scaled(26) }
+    static func height(_ metrics: InterfaceMetrics) -> CGFloat { metrics.size.resultRowIcon }
 
     /// The header shrinks the search field to exactly the room left over.
     static func totalWidth(
@@ -102,8 +102,8 @@ private struct ArgumentFieldChrome: ViewModifier {
     }
 
     private var help: String {
-        if isOwed { return "\(argument.title) — required" }
-        return argument.isOptional ? "\(argument.title) — optional" : argument.title
+        if isOwed { return String(localized: "\(argument.title) — required") }
+        return argument.isOptional ? String(localized: "\(argument.title) — optional") : argument.title
     }
 
     private var fill: Color {
@@ -139,7 +139,6 @@ private struct ArgumentField: View {
         .font(metrics.typography.rowTrailing)
         .tint(Theme.Colors.textPrimary)
         .onSubmit(onSubmit)
-        .multilineTextAlignment(.center)
         .modifier(
             ArgumentFieldChrome(
                 argument: argument, isFocused: isFocused, isOwed: isOwed && text.isEmpty,
@@ -186,7 +185,7 @@ private struct ArgumentChoiceField: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(argument.title))
-        .accessibilityValue(Text(text.isEmpty ? "No value" : text))
+        .accessibilityValue(Text(text.isEmpty ? String(localized: "No value") : text))
         .accessibilityHint(Text("Opens a list of choices"))
         .accessibilityAddTraits(.isButton)
     }

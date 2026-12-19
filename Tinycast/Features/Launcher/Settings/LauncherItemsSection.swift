@@ -1,10 +1,36 @@
 import SwiftUI
 
-/// One category's Settings sections; never filters by visibility, so hidden rows stay listed.
+/// A category's master switch stays available while its list is disabled.
+struct LauncherCategorySwitchSection: View {
+    let kind: AppEntry.Kind
+    let anchor: SettingsAnchor
+    /// Spelled out by the caller, so it is the very string its search entry carries.
+    let title: LocalizedStringResource
+
+    @Environment(VisibilityStore.self) private var visibility
+
+    var body: some View {
+        Section {
+            Toggle(
+                isOn: Binding(
+                    get: { visibility.isKindEnabled(kind) },
+                    set: { visibility.setKindEnabled($0, for: kind) }
+                )
+            ) {
+                SettingsFeatureToggleLabel(
+                    anchor: anchor, title: title,
+                    subtitle: "Disables the feature and its associated shortcuts.")
+            }
+        }
+    }
+}
+
+/// One category's Settings list; never filters by visibility, so hidden rows stay listed.
 struct LauncherItemsSection: View {
     let kind: AppEntry.Kind
     let anchor: SettingsAnchor
-    let searchPrompt: String
+    let searchPrompt: LocalizedStringResource
+    var emptyMessage: LocalizedStringResource = "Nothing here yet."
 
     @Environment(AppIndex.self) private var appIndex
     @Environment(VisibilityStore.self) private var visibility
@@ -20,35 +46,22 @@ struct LauncherItemsSection: View {
 
     var body: some View {
         Section {
-            Toggle(isOn: enabledBinding) {
-                SettingsRowTitle(anchor, "Enable \(anchor.title)")
-                Text("Off hides all of them and stops their shortcuts.")
-            }
+            SettingsFilterField(prompt: searchPrompt, query: $query)
+            LauncherItemsList(
+                entries: entries, query: query, isEnabled: visibility.isKindEnabled(kind),
+                emptyMessage: emptyMessage)
         } header: {
             SettingsSectionHeader(anchor)
         }
-
-        Section {
-            SettingsFilterField(prompt: searchPrompt, query: $query)
-            LauncherItemsList(
-                entries: entries, query: query, isEnabled: visibility.isKindEnabled(kind))
-        }
         .settingsEnabled(visibility.isKindEnabled(kind))
-    }
-
-    private var enabledBinding: Binding<Bool> {
-        Binding(
-            get: { visibility.isKindEnabled(kind) },
-            set: { visibility.setKindEnabled($0, for: kind) }
-        )
     }
 }
 
-/// The rows under a filter field, or what to say when there are none; shared by item panes.
 struct LauncherItemsList: View {
     let entries: [AppEntry]
     let query: String
     let isEnabled: Bool
+    var emptyMessage: LocalizedStringResource = "Nothing here yet."
 
     @Environment(VisibilityStore.self) private var visibility
     @Environment(AliasStore.self) private var aliases
@@ -57,9 +70,11 @@ struct LauncherItemsList: View {
 
     var body: some View {
         if entries.isEmpty {
-            Text(query.isEmpty ? "Nothing here yet." : "No matches for “\(query)”.")
+            Text(query.isEmpty ? emptyMessage : "No matches for “\(query)”.")
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .center)
+        } else if entries.first?.kind != .application && entries.first?.kind != .appleShortcut {
+            ForEach(entries) { entry in LauncherItemRow(entry: entry) }
         } else {
             // One row holding the table: a `Form` realizes every row it is handed.
             LauncherItemsTable(
@@ -88,28 +103,51 @@ struct LauncherItemsList: View {
 struct LauncherItemRow: View {
     let entry: AppEntry
     @Environment(VisibilityStore.self) private var visibility
+    @Environment(HotKeyManager.self) private var hotKeys
+    @Environment(\.isEnabled) private var isEnabled
+
+    private var shortcutStatus: String? {
+        guard entry.kind == .command || entry.kind == .quickAction,
+            let action = entry.hotKeyAction, let binding = hotKeys.binding(for: action)
+        else { return nil }
+        if !isEnabled { return String(localized: "Shortcut saved while this feature is off.") }
+        guard !visibility.isItemVisible(entry) else { return nil }
+        if hotKeys.modifierTapMonitor.needsAccessibility(for: binding) {
+            return Permissions.appControlRequired
+        }
+        return String(localized: "Hidden from search · Shortcut still works")
+    }
 
     var body: some View {
-        SettingsRow(title: entry.name) {
+        SettingsRow(title: entry.name, subtitle: shortcutStatus) {
             // Keyed so a reused cell seeds the new entry's icon on its first frame.
-            AppIconView(app: entry).frame(width: 18, height: 18).id(entry.iconKey)
+            AppIconView(app: entry)
+                .frame(width: SettingsListMetrics.iconSize, height: SettingsListMetrics.iconSize)
+                .id(entry.iconKey)
         } trailing: {
             AliasField(entry: entry)
+                .settingsEnabled(visibility.isItemVisible(entry))
             if let action = entry.hotKeyAction {
                 ShortcutRecorder(action: action)
             }
-            Toggle("", isOn: itemBinding)
-                .labelsHidden()
-                .toggleStyle(.checkbox)
-                .launcherVisibilityHelp()
-                .accessibilityLabel("Show \(entry.name) in launcher")
+            LauncherVisibilityToggle(entry: entry)
         }
     }
+}
 
-    private var itemBinding: Binding<Bool> {
-        Binding(
-            get: { visibility.isItemVisible(entry) },
-            set: { visibility.setItemVisible($0, for: entry) }
+struct LauncherVisibilityToggle: View {
+    let entry: AppEntry
+    @Environment(VisibilityStore.self) private var visibility
+
+    var body: some View {
+        Toggle(
+            "Show \(entry.name) in launcher",
+            isOn: Binding(
+                get: { visibility.isItemVisible(entry) },
+                set: { visibility.setItemVisible($0, for: entry) })
         )
+        .labelsHidden()
+        .toggleStyle(.checkbox)
+        .help("Show in search")
     }
 }

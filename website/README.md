@@ -3,8 +3,7 @@
 The marketing page and documentation for Tinycast, at <https://tinycast.dev>.
 
 Next.js (App Router) with a static export, Tailwind v4 for styling, and
-[Fumadocs](https://fumadocs.dev) for the documentation section. A small Worker in `worker/` serves
-the `/support` API.
+[Fumadocs](https://fumadocs.dev) for the documentation section. Cloudflare serves the exported files.
 
 ## Develop
 
@@ -22,8 +21,8 @@ generated and not committed.
 | ----------------- | ------------------------------------------------- |
 | `npm run dev`     | Dev server                                        |
 | `npm run build`   | Type-check and export to `out/`                   |
-| `npm run preview` | Build, then serve with the Worker, for `/support` |
-| `npm run lint`    | oxlint                                            |
+| `npm run preview` | Build and serve the static site with Wrangler    |
+| `npm run lint`    | ESLint, with Next's recommended rules             |
 | `npm run format`  | Prettier                                          |
 
 ## Structure
@@ -31,7 +30,7 @@ generated and not committed.
 | Path               | Holds                                                                  |
 | ------------------ | ---------------------------------------------------------------------- |
 | `src/app/`         | Routes. `page.tsx` is the marketing page; `docs/` is the documentation |
-| `worker/`          | The Worker behind `/support`'s API                                     |
+| `src/lib/`         | Build-time GitHub reads: the version, stars and the stable changelog   |
 | `src/components/`  | Page sections, with shared primitives in `ui/`                         |
 | `src/data/`        | All copy and content, so components stay free of prose                 |
 | `src/index.css`    | **The only design-token source.** Colors, type scale, shadows          |
@@ -45,7 +44,7 @@ generated and not committed.
 `shadow-key`) rather than raw sizes.
 
 Token names are semantic: `canvas` is near-black in Dark and near-white in Light. Dark is the frozen
-baseline and Light restates it with the ink inverted — the same rule the app itself follows.
+baseline and Light restates it with the ink inverted, the same rule the app itself follows.
 
 **Any new token must also be registered in `src/lib/cn.ts`.** Its `extendTailwindMerge` call teaches
 tailwind-merge about the custom groups; an unregistered `shadow-*` is misclassified as a color and
@@ -57,27 +56,30 @@ One Markdown file per page under `content/docs/`, with a `meta.json` per folder 
 order. Adding a page means adding a file and a line.
 
 Shiki highlighting is limited to `bash`, `json` and `markdown` in `source.config.ts`. Keep it that
-way — highlighting a keyboard shortcut or a placeholder buys nothing and costs bytes. Keyboard keys
+way: highlighting a keyboard shortcut or a placeholder buys nothing and costs bytes. Keyboard keys
 use `<kbd>`, which renders through the same keycap component as the marketing page.
 
 ## Support page
 
-`/support` needs the Worker, which `next dev` does not run. Without Polar credentials the page
-still renders, with checkout disabled. To try it against Polar's sandbox, copy `.dev.vars.example`
-to `.dev.vars` (gitignored), fill it in, and run `npm run preview` (http://localhost:8787).
-`npm run check:worker` type-checks the Worker; its types are generated on install.
+The support page posts to `/api/checkout` on `tinycast.dev`. Local previews render the page
+without a payment service.
+
+The crypto addresses live in `src/data/support.ts`. Each one has a mark and a QR code in
+`public/wallets/`, and the root README shows the same codes. A code encodes its address verbatim,
+so changing an address means replacing its codes and scanning them before you commit.
 
 ## Media
 
-Files over 25 MiB cannot ship in `public/`. Put them in `media/` and reference them as
-`` `${site.cdn}/<name>` ``; they are uploaded on push. A new file extension also needs its content
-type added to `Scripts/upload-website-media.sh`.
+Videos and files over 25 MiB never enter git. Put them in `media/` (gitignored), run
+`npm run upload-media` to copy them to the R2 bucket behind `cdn.tinycast.dev`, and reference them
+as `` `${site.cdn}/<name>` ``. The bucket is the only copy, and the upload needs Cloudflare
+credentials (`wrangler login`). A new file extension also needs its content type added to
+`Scripts/upload-website-media.sh`.
 
 ## Deploy
 
-Pushing to `main` deploys the site. To check the exported build locally:
+The Website workflow deploys changes to `website/` or the workflow on `main`, and each stable
+release triggers a rebuild. A weekly build on Monday at 03:17 UTC refreshes the GitHub star
+count. The build also reads the latest version and changelog using CI’s `GITHUB_TOKEN`.
 
-```sh
-npm run build
-cd out && python3 -m http.server 4321   # http://localhost:4321/
-```
+Run `npm run preview` to check the exported site at <http://localhost:8787>.

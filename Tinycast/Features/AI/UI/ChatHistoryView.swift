@@ -97,16 +97,9 @@ private struct ChatHistoryRow: View {
 
     var body: some View {
         HStack(spacing: metrics.spacing.lg) {
-            RoundedRectangle(cornerRadius: metrics.radius.thumbnail, style: .continuous)
-                .fill(Theme.Colors.controlSurface)
-                .frame(width: metrics.size.rowIcon, height: metrics.size.rowIcon)
-                .overlay(
-                    Image(systemName: "bubble.left")
-                        .font(.system(size: 12))
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(.secondary))
+            ResultRowSymbol(name: "bubble.left")
             VStack(alignment: .leading, spacing: metrics.spacing.xxs) {
-                Text(conversation.title)
+                Text(conversation.displayTitle)
                     .font(metrics.typography.rowTitle)
                     .lineLimit(1)
                 if !conversation.preview.isEmpty {
@@ -133,6 +126,7 @@ private struct ChatHistoryRow: View {
 struct ChatHistoryPreview: View {
     let history: ChatHistoryStore
     let chat: AIChatState
+    let settings: AISettingsStore
     let conversationID: UUID?
     @State private var session: ChatSession?
 
@@ -140,9 +134,12 @@ struct ChatHistoryPreview: View {
         Group {
             if conversationID == chat.session.id, !chat.session.messages.isEmpty {
                 ChatTranscriptView(
-                    messages: chat.session.messages, status: chat.liveStatus, usage: chat.usage)
+                    messages: chat.session.messages, status: chat.liveStatus, usage: chat.usage,
+                    surface: .palette)
             } else if let session {
-                ChatTranscriptView(messages: session.messages, status: nil, usage: nil)
+                ChatTranscriptView(
+                    messages: session.messages, status: nil, usage: nil,
+                    surface: .palette)
             } else if conversationID != nil {
                 ProgressView().controlSize(.small)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -150,6 +147,7 @@ struct ChatHistoryPreview: View {
                 Color.clear
             }
         }
+        .environment(\.chatExpandsReasoning, settings.expandsReasoning)
         .task(id: conversationID) {
             session = nil
             guard let conversationID else { return }

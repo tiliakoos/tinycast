@@ -6,6 +6,8 @@ struct CalcHistoryEntry: Identifiable, Codable, Hashable, Sendable {
     let expression: String
     let result: String
     let createdAt: Date
+
+    var copyText: String { result.replacingOccurrences(of: ",", with: "") }
 }
 
 /// A capped JSON file beside `ClipboardStore` so `brew uninstall --zap` gets it too.
@@ -30,14 +32,20 @@ final class CalculatorHistoryStore {
 
     init() {
         fileURL = AppPaths.applicationSupport().appendingPathComponent("calculator-history.json")
+        entries = Self.stored(at: fileURL)
+    }
 
-        if let data = try? Data(contentsOf: fileURL),
-            let decoded = try? JSONDecoder().decode([CalcHistoryEntry].self, from: data)
-        {
-            entries = decoded
-        } else {
-            entries = []
-        }
+    /// Adopts a history another process wrote.
+    func reload() {
+        let stored = Self.stored(at: fileURL)
+        guard stored != entries else { return }
+        entries = stored
+        revision &+= 1
+    }
+
+    private static func stored(at fileURL: URL) -> [CalcHistoryEntry] {
+        (try? Data(contentsOf: fileURL))
+            .flatMap { try? JSONDecoder().decode([CalcHistoryEntry].self, from: $0) } ?? []
     }
 
     func record(expression: String, result: String) {
@@ -62,13 +70,11 @@ final class CalculatorHistoryStore {
         persist()
     }
 
-    /// Replaces the history wholesale from a backup, newest first and under the same cap.
     func replace(_ imported: [CalcHistoryEntry]) {
         entries = Array(imported.sorted { $0.createdAt > $1.createdAt }.prefix(Self.cap))
         persist()
     }
 
-    /// Case-insensitive substring match over both sides of each calculation.
     func search(_ query: String) -> [CalcHistoryEntry] {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return entries }
@@ -76,6 +82,7 @@ final class CalculatorHistoryStore {
             entries.filter {
                 $0.expression.localizedCaseInsensitiveContains(q)
                     || $0.result.localizedCaseInsensitiveContains(q)
+                    || $0.copyText.localizedCaseInsensitiveContains(q)
             }
         }
     }

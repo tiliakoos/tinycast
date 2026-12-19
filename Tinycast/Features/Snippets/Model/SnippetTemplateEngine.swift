@@ -4,22 +4,13 @@ enum SnippetTemplateEngine {
     struct ExpansionContext: Sendable {
         /// Clipboard history, most recent first: `{clipboard}` is offset 0.
         let clipboardHistory: [String]
-        let selection: String
+        var selection: String
         let now: Date
         let calendar: Calendar
         let locale: Locale
         let timeZone: TimeZone
         /// Injected so `{uuid}` is reproducible under test.
         let makeUUID: @Sendable () -> String
-
-        var clipboard: String { clipboardHistory.first ?? "" }
-
-        /// A copy reading a different selection, for a caller that learns it after capture.
-        func replacingSelection(with selection: String) -> Self {
-            Self(
-                clipboardHistory: clipboardHistory, selection: selection, now: now,
-                calendar: calendar, locale: locale, timeZone: timeZone, makeUUID: makeUUID)
-        }
 
         init(
             clipboardHistory: [String],
@@ -40,26 +31,6 @@ enum SnippetTemplateEngine {
             self.timeZone = timeZone
             self.makeUUID = makeUUID
         }
-
-        /// Convenience for a caller that only knows the current clipboard.
-        init(
-            clipboard: String,
-            selection: String,
-            now: Date,
-            calendar: Calendar,
-            locale: Locale,
-            timeZone: TimeZone,
-            makeUUID: @escaping @Sendable () -> String = { UUID().uuidString }
-        ) {
-            self.init(
-                clipboardHistory: [clipboard],
-                selection: selection,
-                now: now,
-                calendar: calendar,
-                locale: locale,
-                timeZone: timeZone,
-                makeUUID: makeUUID)
-        }
     }
 
     /// An `{argument}` still needing a value, with any `options=` the prompt should offer.
@@ -68,10 +39,19 @@ enum SnippetTemplateEngine {
         let options: [String]
     }
 
+    /// An `{argument}` a form asks for; an optional one still resolves when left empty.
+    struct DeclaredArgument: Sendable, Equatable {
+        let name: String
+        let options: [String]
+        let isOptional: Bool
+    }
+
     struct ExpansionResult: Sendable, Equatable {
         let text: String
         let cursorOffsetFromEnd: Int?
         let missingArguments: [MissingArgument]
+        /// Counts nested `{snippet:…}` too, which a parse of the top-level text alone would miss.
+        let readsSelection: Bool
     }
 
     /// Formatting the result asks for: none for a snippet, percent-encoding for a quicklink URL.
@@ -79,6 +59,8 @@ enum SnippetTemplateEngine {
         case none
         case percentEncoding
     }
+
+    static let defaultArgumentName = "Argument"
 
     private static let maximumReferenceDepth = 5
     private static let comparisonLocale = Locale(identifier: "en_US_POSIX")
@@ -121,24 +103,16 @@ enum SnippetTemplateEngine {
     }
 
     /// The `{argument}`s a template declares, in written order — what a form has to ask for.
-    /// One with a `default=` answers itself, so it is not among them, exactly as expansion decides.
-    static func declaredArguments(in text: String) -> [MissingArgument] {
-        var declared: [MissingArgument] = []
-        var seen = Set<String>()
-        for segment in parseSegments(text) {
-            guard case .argument(let token, _, _) = segment, token.defaultValue == nil,
-                seen.insert(token.name).inserted
-            else { continue }
-            declared.append(MissingArgument(name: token.name, options: token.options))
+    static func declaredArguments(in text: String) -> [DeclaredArgument] {
+        let tokens = parseSegments(text).compactMap { segment -> ArgumentToken? in
+            guard case .argument(let token, _, _) = segment else { return nil }
+            return token
         }
-        return declared
-    }
-
-    /// Whether the template reads the selection. Parsed, so a literal brace run doesn't count.
-    static func usesSelection(_ text: String) -> Bool {
-        parseSegments(text).contains { segment in
-            if case .selection = segment { return true }
-            return false
+        // Expansion falls back per occurrence, so one without a `default=` leaves the field owed.
+        let owed = Set(tokens.filter { $0.defaultValue == nil }.map(\.name))
+        var seen = Set<String>()
+        return tokens.filter { seen.insert($0.name).inserted }.map {
+            DeclaredArgument(name: $0.name, options: $0.options, isOptional: !owed.contains($0.name))
         }
     }
 
@@ -146,7 +120,8 @@ enum SnippetTemplateEngine {
         ExpansionResult(
             text: expansion.text,
             cursorOffsetFromEnd: expansion.cursorCharacterOffset.map { expansion.text.count - $0 },
-            missingArguments: expansion.missingArguments
+            missingArguments: expansion.missingArguments,
+            readsSelection: expansion.readsSelection
         )
     }
 
@@ -155,6 +130,7 @@ enum SnippetTemplateEngine {
         var cursorCharacterOffset: Int?
         var missingArguments: [MissingArgument] = []
         var missingArgumentNames = Set<String>()
+        var readsSelection = false
 
         mutating func append(_ value: String) {
             text += value
@@ -166,6 +142,7 @@ enum SnippetTemplateEngine {
                 cursorCharacterOffset = insertionOffset + nestedCursor
             }
             text += nested.text
+            readsSelection = readsSelection || nested.readsSelection
             for argument in nested.missingArguments {
                 addMissingArgument(argument)
             }
@@ -256,6 +233,7 @@ enum SnippetTemplateEngine {
                     ? context.clipboardHistory[offset] : ""
                 result.append(apply(modifiers, to: value, encoding: encoding))
             case .selection(let modifiers):
+                result.readsSelection = true
                 result.append(apply(modifiers, to: context.selection, encoding: encoding))
             case .dateTime(let token, let modifiers):
                 result.append(
@@ -405,7 +383,7 @@ enum SnippetTemplateEngine {
                 token.hasOnly(["offset"])
             else { return nil }
             return .clipboard(offset: offset, modifiers: modifiers)
-        // `selectedText` is Raycast's spelling, accepted on the way in but never written out.
+        // `selectedText` is an imported spelling, accepted on the way in but never written out.
         case "selection", "selectedtext":
             guard token.parameters.isEmpty else { return nil }
             return .selection(modifiers: modifiers)
@@ -415,7 +393,7 @@ enum SnippetTemplateEngine {
         case "date", "time", "datetime", "day":
             guard let dateTime = parseDateTime(token) else { return nil }
             return .dateTime(dateTime, modifiers: modifiers)
-        // `query` is Raycast's spelling of the same token.
+        // `query` is an imported spelling of the same token.
         case "argument", "query":
             guard let argument = parseArgument(token) else { return nil }
             return .argument(argument, source: source, modifiers: modifiers)
@@ -433,7 +411,7 @@ enum SnippetTemplateEngine {
         guard token.hasOnly(["offset", "format", "locale"]) else { return nil }
         let format = token.parameters["format"]
         let localeIdentifier = token.parameters["locale"]
-        // Raycast documents these as mutually exclusive; a template asking for both is ambiguous.
+        // These are mutually exclusive; a template asking for both is ambiguous.
         if format != nil, localeIdentifier != nil { return nil }
         if let format, format.isEmpty { return nil }
         if let localeIdentifier, localeIdentifier.isEmpty { return nil }
@@ -483,7 +461,8 @@ enum SnippetTemplateEngine {
 
     private static func parseArgument(_ token: ParsedToken) -> ArgumentToken? {
         guard token.hasOnly(["name", "default", "options"]) else { return nil }
-        let name = token.parameters["name"]?.trimmingCharacters(in: .whitespaces) ?? "Argument"
+        let name =
+            token.parameters["name"]?.trimmingCharacters(in: .whitespaces) ?? defaultArgumentName
         guard !name.isEmpty else { return nil }
         let options = (token.parameters["options"] ?? "")
             .split(separator: ",")
@@ -548,30 +527,28 @@ enum SnippetTemplateEngine {
     private static func splitOnPipes(_ body: String) -> [String]? {
         var parts: [String] = []
         var current = ""
-        var inQuotes = false
+        var quoteEnd: Character?
         var escaped = false
 
         for character in body {
             if escaped {
-                current.append(character)
                 escaped = false
-                continue
-            }
-            switch character {
-            case "\\" where inQuotes:
-                current.append(character)
-                escaped = true
-            case "\"":
-                inQuotes.toggle()
-                current.append(character)
-            case "|" where !inQuotes:
+            } else if let end = quoteEnd {
+                if character == "\\" {
+                    escaped = true
+                } else if character == end {
+                    quoteEnd = nil
+                }
+            } else if character == "|" {
                 parts.append(current.trimmingCharacters(in: .whitespaces))
                 current = ""
-            default:
-                current.append(character)
+                continue
+            } else {
+                quoteEnd = closingQuote(opening: character)
             }
+            current.append(character)
         }
-        guard !inQuotes, !escaped else { return nil }
+        guard quoteEnd == nil, !escaped else { return nil }
         parts.append(current.trimmingCharacters(in: .whitespaces))
         guard parts.allSatisfy({ !$0.isEmpty }) else { return nil }
         return parts
@@ -599,9 +576,9 @@ enum SnippetTemplateEngine {
             remainder = remainder.drop(while: \Character.isWhitespace)
 
             let value: String
-            if remainder.first == "\"" {
+            if let opening = remainder.first, let closing = closingQuote(opening: opening) {
                 remainder = remainder.dropFirst()
-                guard let decoded = decodeQuoted(&remainder) else { return nil }
+                guard let decoded = decodeQuoted(&remainder, closing: closing) else { return nil }
                 value = decoded
             } else {
                 guard let bare = takeBareValue(&remainder) else { return nil }
@@ -612,7 +589,7 @@ enum SnippetTemplateEngine {
         return ParsedToken(command: String(command).lowercased(), parameters: parameters)
     }
 
-    /// Runs to the next `key=`, so an unquoted `format=MMM d, yyyy` keeps the spaces Raycast writes.
+    /// Runs to the next `key=`, so an unquoted `format=MMM d, yyyy` keeps its spaces.
     private static func takeBareValue(_ remainder: inout Substring) -> String? {
         var index = remainder.startIndex
         var end = remainder.startIndex
@@ -637,8 +614,16 @@ enum SnippetTemplateEngine {
         return text.dropFirst(key.count).drop(while: \Character.isWhitespace).first == "="
     }
 
-    /// Consumes a quoted value from `remainder`, leaving it positioned after the closing quote.
-    private static func decodeQuoted(_ remainder: inout Substring) -> String? {
+    /// Curly quotes count too: a template written in a text editor gets them by substitution.
+    private static func closingQuote(opening: Character) -> Character? {
+        switch opening {
+        case "\"": "\""
+        case "\u{201C}": "\u{201D}"
+        default: nil
+        }
+    }
+
+    private static func decodeQuoted(_ remainder: inout Substring, closing: Character) -> String? {
         var decoded = ""
         var escaped = false
         while let character = remainder.first {
@@ -655,7 +640,7 @@ enum SnippetTemplateEngine {
                 escaped = false
             } else if character == "\\" {
                 escaped = true
-            } else if character == "\"" {
+            } else if character == closing {
                 return decoded
             } else {
                 decoded.append(character)

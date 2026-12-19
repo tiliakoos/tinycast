@@ -6,6 +6,7 @@ final class NoteTextView: NSTextView, InjectableTextView {
     weak var editing: NoteTextViewEditing?
     /// True during `mouseDown`'s drag loop; revealing mid-drag would shift text under the pointer.
     private(set) var isDragSelecting = false
+    private(set) var isSteppingByCharacter = false
 
     /// Tracked here because the window still names this view first responder while it resigns.
     private var isFirstResponder = false
@@ -20,18 +21,64 @@ final class NoteTextView: NSTextView, InjectableTextView {
     private var rendersMarkdown: Bool { editing?.rendersMarkdown == true }
 
     /// One undoable replacement that reaches `textDidChange`, so autosave and restyling see it.
-    func performEdit(_ plan: NoteEditPlan) {
+    @discardableResult
+    func performEdit(_ plan: NoteEditPlan) -> Bool {
         breakUndoCoalescing()
-        guard shouldChangeText(in: plan.range, replacementString: plan.replacement) else { return }
-        textStorage?.replaceCharacters(in: plan.range, with: plan.replacement)
+        guard let textStorage, shouldChangeText(in: plan.range, replacementString: plan.replacement)
+        else { return false }
+        textStorage.replaceCharacters(in: plan.range, with: plan.replacement)
         didChangeText()
         setSelectedRange(plan.selection)
         breakUndoCoalescing()
+        return true
     }
 
-    /// The formatting bar's way in: the same plan, gate and undo step as the matching chord.
+    func replaceUnchangedSelection(
+        with text: String, source: String, range: NSRange
+    ) -> Bool {
+        guard isEditable, range.length > 0, string == source, selectedRange() == range else {
+            return false
+        }
+        return performEdit(
+            NoteEditPlan(
+                range: range, replacement: text,
+                selection: NSRange(location: range.location + (text as NSString).length, length: 0)))
+    }
+
     func format(_ action: NoteEditAction) {
         perform(action)
+    }
+
+    func find(_ action: NSTextFinder.Action) {
+        let item = NSMenuItem()
+        item.tag = action.rawValue
+        performTextFinderAction(item)
+    }
+
+    /// The frame never gets shorter than the clip view, so only the layout knows the text's height.
+    func textHeight(upTo limit: CGFloat) -> CGFloat {
+        guard let textLayoutManager else { return frame.height }
+        var height: CGFloat = 0
+        // Summed: until the next draw, the lines below an edit keep their old origins.
+        textLayoutManager.enumerateTextLayoutFragments(
+            from: textLayoutManager.documentRange.location, options: [.ensuresLayout]
+        ) { fragment in
+            height += fragment.layoutFragmentFrame.height
+            return height < limit
+        }
+        return height + textContainerInset.height * 2
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard textStorage?.length == 0 else { return }
+        NSAttributedString(
+            string: String(localized: "Start writing…"),
+            attributes: [
+                .font: NoteMarkdownTypography.body,
+                .foregroundColor: NSColor(Theme.Colors.textTertiary)
+            ]
+        ).draw(at: textContainerOrigin)
     }
 
     // MARK: - Keys
@@ -58,6 +105,24 @@ final class NoteTextView: NSTextView, InjectableTextView {
         super.insertText(string, replacementRange: replacementRange)
     }
 
+    override func moveLeft(_ sender: Any?) {
+        steppingByCharacter { super.moveLeft(sender) }
+    }
+
+    override func moveRight(_ sender: Any?) {
+        steppingByCharacter { super.moveRight(sender) }
+    }
+
+    override func moveBackward(_ sender: Any?) {
+        steppingByCharacter { super.moveBackward(sender) }
+    }
+
+    private func steppingByCharacter(_ move: () -> Void) {
+        isSteppingByCharacter = true
+        defer { isSteppingByCharacter = false }
+        move()
+    }
+
     override func insertTab(_ sender: Any?) {
         guard !perform(.indent) else { return }
         super.insertTab(sender)
@@ -68,9 +133,24 @@ final class NoteTextView: NSTextView, InjectableTextView {
         super.insertBacktab(sender)
     }
 
-    /// A formatting chord is always ours while rendering, even when it has nothing to do.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard rendersMarkdown, window?.firstResponder === self, let action = Self.chord(for: event) else {
+        guard window?.firstResponder === self else {
+            return super.performKeyEquivalent(with: event)
+        }
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if event.charactersIgnoringModifiers?.lowercased() == "z",
+            modifiers == .command || modifiers == [.command, .shift]
+        {
+            guard !event.isARepeat else { return true }
+            breakUndoCoalescing()
+            if modifiers == .command {
+                editorUndoManager?.undo()
+            } else {
+                editorUndoManager?.redo()
+            }
+            return true
+        }
+        guard rendersMarkdown, let action = Self.chord(for: event) else {
             return super.performKeyEquivalent(with: event)
         }
         if !event.isARepeat { perform(action) }
@@ -202,7 +282,7 @@ final class NoteTextView: NSTextView, InjectableTextView {
             let fragment = textLayoutManager?.textLayoutFragment(for: point) as? NoteBlockLayoutFragment,
             case .task(let level, _) = fragment.decoration.shape
         else { return nil }
-        let firstLine = fragment.textLineFragments.first?.typographicBounds ?? .zero
+        let firstLine = fragment.firstLine
         let box = NoteCheckboxGeometry.rect(
             level: level, firstLineHeight: firstLine.height,
             bodyPointSize: fragment.decoration.bodyPointSize

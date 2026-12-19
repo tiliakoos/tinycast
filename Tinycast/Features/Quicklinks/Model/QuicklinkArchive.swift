@@ -1,6 +1,5 @@
 import Foundation
 
-/// The JSON interchange format for Import/Export Quicklinks.
 enum QuicklinkArchive {
     static let version = 1
 
@@ -13,7 +12,6 @@ enum QuicklinkArchive {
     struct MergeResult: Equatable, Sendable {
         var additions: [Quicklink]
         var skipped: Int
-        var imported: Int { additions.count }
     }
 
     enum ArchiveError: LocalizedError, Equatable {
@@ -22,8 +20,8 @@ enum QuicklinkArchive {
 
         var errorDescription: String? {
             switch self {
-            case .unreadable: return "This file isn't a Tinycast quicklinks export."
-            case .empty: return "This file contains no quicklinks."
+            case .unreadable: return String(localized: "This file isn't a Tinycast quicklinks export.")
+            case .empty: return String(localized: "This file contains no quicklinks.")
             }
         }
     }

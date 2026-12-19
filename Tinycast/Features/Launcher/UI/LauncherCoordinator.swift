@@ -65,11 +65,12 @@ final class LauncherCoordinator {
     func launch(
         _ app: AppEntry, searchQuery: String? = nil, arguments: [String: String] = [:]
     ) {
-        // A category listing is no search: learning it would rank the row under "s".
-        if let searchQuery, AppEntry.Kind.named(by: searchQuery) == nil,
-            !CommandCatalog.isQueryDriven(app)
-        {
-            ranking.record(itemKey: app.preferenceKey, query: searchQuery)
+        // A category word is no search for the row: learning it would rank the row under "s".
+        if !CommandCatalog.isQueryDriven(app) {
+            let term = searchQuery.flatMap {
+                AppEntry.Kind.matching(by: LauncherOrder.CategoryQuery($0)).contains(app.kind) ? nil : $0
+            }
+            ranking.visit(itemKey: app.preferenceKey, query: term)
         }
         // Commands dispatch before the palette hides: mode-switching commands keep it open.
         if app.kind == .command {
@@ -111,6 +112,12 @@ final class LauncherCoordinator {
             windowCommandCoordinator.runCustomWindowSize(id: id)
             return
         }
+        if app.kind == .windowRoom {
+            // The coordinator hides the palette itself: entering must not restore focus first.
+            guard let id = Room.id(fromEntryID: app.id) else { return }
+            core.roomCoordinator.enterRoom(id: id)
+            return
+        }
         if app.kind == .windowLayout {
             // The coordinator hides the palette itself: a layout must not restore focus first.
             guard let id = WindowLayout.id(fromEntryID: app.id) else { return }
@@ -142,15 +149,15 @@ final class LauncherCoordinator {
         paletteCoordinator.hidePalette(restoreFocus: false)
         switch app.kind {
         case .application:
-            AppLauncher.launch(app.url)
+            AppLauncher.launch(app.url, allowsRunningApplicationSubstitution: false)
         case .systemSettings:
             guard let bundleID = app.bundleID else { return }
             AppLauncher.openSettingsPane(bundleID: bundleID)
         case .snippet:
-            let snippetID = String(app.id.dropFirst("snippet:".count))
+            guard let snippetID = StoredSnippet.id(fromEntryID: app.id) else { return }
             snippetCoordinator.expandSnippet(id: snippetID, target: previous)
         case .command, .quickAction, .customCommand, .systemAction, .windowCommand, .windowLayout,
-            .quicklink, .appleShortcut, .extensionCommand, .meeting:
+            .windowRoom, .quicklink, .appleShortcut, .extensionCommand, .meeting:
             break  // handled above
         }
     }
@@ -158,8 +165,11 @@ final class LauncherCoordinator {
     /// The one funnel a built-in command runs through, from a palette row or its global shortcut.
     func runCommand(_ id: CommandID) {
         switch id {
+        case .quickAI:
+            core.quickAICoordinator.show()
         case .aiChat:
-            core.aiChatCoordinator.showChat()
+            dismissPalette()
+            core.aiChatCoordinator.toggleWindow()
         case .fixGrammar:
             core.quickActionCoordinator.run(.fixGrammar)
         case .rewrite:
@@ -172,14 +182,18 @@ final class LauncherCoordinator {
             paletteCoordinator.togglePalette(mode: .calculatorHistory)
         case .clipboardHistory:
             paletteCoordinator.togglePalette(mode: .clipboard)
+        case .pasteSequentially:
+            core.clipboardCoordinator.pasteNextInSequence()
         case .searchEmoji:
-            paletteCoordinator.togglePalette(mode: .emoji)
+            core.emojiCoordinator.show()
         case .searchFiles:
             fileSearchCoordinator.show()
         case .searchMenuItems:
             menuSearchCoordinator.show()
         case .switchWindows:
             windowSwitchCoordinator.show()
+        case .switchWindowsBackwards:
+            windowSwitchCoordinator.show(backwards: true)
         case .openCamera:
             dismissPalette()
             Task { await core.cameraCoordinator.show() }
@@ -211,17 +225,27 @@ final class LauncherCoordinator {
         case .searchSnippets:
             snippetCoordinator.showSnippets()
         case .createSnippet:
-            dismissPalette()
-            snippetCoordinator.editSnippet(nil)
+            snippetCoordinator.createSnippetFromSelection()
         case .createWindowLayout:
             dismissPalette()
             windowLayoutCoordinator.editWindowLayout(nil)
         case .captureWindowLayout:
             dismissPalette()
             windowLayoutCoordinator.captureWindowLayout()
+        case .switchRoom:
+            core.roomCoordinator.showRooms()
+        case .createRoom:
+            core.roomCoordinator.createRoom()
+        case .switchToPreviousRoom:
+            core.roomCoordinator.enterPreviousRoom()
+        case .tidyCurrentRoom:
+            core.roomCoordinator.tidyCurrentRoom()
         case .createQuicklink:
-            dismissPalette()
             quicklinkCoordinator.editQuicklink(nil)
+        case .createCustomCommand:
+            customCommandCoordinator.editCustomCommand(nil)
+        case .searchCustomCommands:
+            customCommandCoordinator.showCustomCommands()
         case .importQuicklinks:
             dismissPalette()
             Task { await quicklinkCoordinator.importQuicklinks() }
@@ -240,6 +264,9 @@ final class LauncherCoordinator {
         case .checkForUpdates:
             dismissPalette()
             core.updateCoordinator.checkForUpdates()
+        case .manageWidgets:
+            dismissPalette()
+            settingsCoordinator.showSettings(tab: .widgets)
         case .settings:
             dismissPalette()
             settingsCoordinator.showSettings()
@@ -271,6 +298,46 @@ final class LauncherCoordinator {
         AppLauncher.showInFinder(app.url)
     }
 
+    func argumentValues(for entry: AppEntry) -> [String: String] {
+        let palette = core.palette
+        switch entry.kind {
+        case .quicklink:
+            guard let quicklink = Quicklink.id(fromEntryID: entry.id).flatMap(core.quicklinks.quicklink)
+            else { return [:] }
+            return QuicklinkArgumentsAccessory.values(for: quicklink, vm: palette)
+        case .customCommand:
+            guard let command = core.customCommands.command(entryID: entry.id) else { return [:] }
+            return CustomCommandArgumentsAccessory.values(for: command, vm: palette)
+        default:
+            var values: [String: String] = [:]
+            for argument in extensionCoordinator.commandArguments(for: entry) ?? [] {
+                let typed = palette.commandArguments[PaletteState.argumentKey(entry.id, argument.name)]
+                if let typed, !typed.isEmpty { values[argument.name] = typed }
+            }
+            return values
+        }
+    }
+
+    func deepLink(for app: AppEntry) -> URL? {
+        let values = argumentValues(for: app)
+        guard app.kind != .extensionCommand else {
+            return extensionCoordinator.deepLink(forEntryID: app.id, arguments: values)
+        }
+        return core.deepLinkCoordinator.url(forEntryID: app.id, values: values)
+    }
+
+    func deepLink(for action: HotKeyAction) -> URL? {
+        if case .extensionCommand(let entryID) = action {
+            return extensionCoordinator.deepLink(forEntryID: entryID, arguments: [:])
+        }
+        return action.entryID.flatMap { core.deepLinkCoordinator.url(forEntryID: $0) }
+    }
+
+    func copyDeepLink(_ url: URL) {
+        paletteCoordinator.hidePalette(restoreFocus: false)
+        core.deepLinkCoordinator.copy(url)
+    }
+
     /// Focus is never handed back: the relaunch takes it, or the app that refused has it.
     func restart(_ app: AppEntry) {
         guard app.kind == .application, let bundleID = app.bundleID else { return }
@@ -279,11 +346,13 @@ final class LauncherCoordinator {
     }
 
     /// Quits the app behind an entry; a no-op (palette stays put) when it isn't running.
-    func quit(_ app: AppEntry) {
+    func quit(_ app: AppEntry, force: Bool = false) {
         guard app.kind == .application, let bundleID = app.bundleID else { return }
         // Nothing here takes focus, so hand it back unless that app is on its way out.
-        let quittingPreviousApp = windowController.previousApp?.bundleIdentifier == bundleID
-        guard AppLauncher.quit(bundleID: bundleID) else { return }
+        let quittingPreviousApp =
+            windowController.previousApp?.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path
+            == app.id
+        guard AppLauncher.quit(bundleID: bundleID, url: app.url, force: force) else { return }
         paletteCoordinator.hidePalette(restoreFocus: !quittingPreviousApp)
     }
 }

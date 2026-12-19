@@ -1,6 +1,6 @@
 import Foundation
 
-/// The payload a `.tinycast` seals; pure, so the harness drives the real layout.
+/// The payload a `.tinycast` seals; pure, so a suite drives the real layout.
 struct BackupBundle: Sendable {
     enum LearningPart: String, CaseIterable, Sendable {
         case ranking
@@ -17,23 +17,20 @@ struct BackupBundle: Sendable {
     // MARK: - Layout
 
     var manifestURL: URL { root.appendingPathComponent("manifest.json") }
-    var settingsURL: URL { root.appendingPathComponent("settings.json") }
 
-    private func directory(for category: BackupCategory) -> URL {
-        let subpath = category.descriptor.subpath
-        guard !subpath.isEmpty else { return root }
-        return root.appendingPathComponent(subpath, isDirectory: true)
+    func location(of category: BackupCategory) -> URL {
+        root.appendingPathComponent(category.descriptor.subpath)
     }
 
-    var clipboardItemsURL: URL { directory(for: .clipboard).appendingPathComponent("items.jsonl") }
+    var clipboardItemsURL: URL { location(of: .clipboard).appendingPathComponent("items.jsonl") }
     var clipboardImagesDirectory: URL {
-        directory(for: .clipboard).appendingPathComponent("images", isDirectory: true)
+        location(of: .clipboard).appendingPathComponent("images", isDirectory: true)
     }
-    var snippetsDirectory: URL { directory(for: .snippets) }
-    var notesDirectory: URL { directory(for: .notes) }
+    var snippetsDirectory: URL { location(of: .snippets) }
+    var notesDirectory: URL { location(of: .notes) }
 
     func learningURL(_ part: LearningPart) -> URL {
-        directory(for: .learning).appendingPathComponent("\(part.rawValue).json")
+        location(of: .learning).appendingPathComponent("\(part.rawValue).json")
     }
 
     // MARK: - Writing
@@ -44,7 +41,7 @@ struct BackupBundle: Sendable {
         if categories.contains(.clipboard) { try create(clipboardImagesDirectory) }
         if categories.contains(.snippets) { try create(snippetsDirectory) }
         if categories.contains(.notes) { try create(notesDirectory) }
-        if categories.contains(.learning) { try create(directory(for: .learning)) }
+        if categories.contains(.learning) { try create(location(of: .learning)) }
     }
 
     func write(_ data: Data, to url: URL) throws {
@@ -53,22 +50,6 @@ struct BackupBundle: Sendable {
 
     func writeManifest(_ manifest: BackupManifest) throws {
         try write(try Self.encoder.encode(manifest), to: manifestURL)
-    }
-
-    func encode<Value: Encodable>(_ value: Value, to url: URL) throws {
-        try write(try Self.encoder.encode(value), to: url)
-    }
-
-    /// Returns the name actually used; a duplicate or unsafe title is disambiguated, never dropped.
-    @discardableResult
-    func writeDocument(
-        title: String, extension ext: String, contents: String, in directory: URL
-    )
-        throws -> String
-    {
-        let name = uniqueName(base: Self.sanitized(title), extension: ext, in: directory)
-        try write(Data(contents.utf8), to: directory.appendingPathComponent(name))
-        return name
     }
 
     // MARK: - Clipboard, a line at a time
@@ -103,8 +84,16 @@ struct BackupBundle: Sendable {
     /// Mapped and decoded lazily, so a gigabyte of history costs one clip of resident memory.
     func clipboardItems() -> some Sequence<BackupClipboardItem> {
         let data = (try? Data(contentsOf: clipboardItemsURL, options: .mappedIfSafe)) ?? Data()
-        return data.split(separator: 0x0A, omittingEmptySubsequences: true)
-            .lazy
+        let lines = sequence(state: data.startIndex) { start -> Data? in
+            while start < data.endIndex {
+                let end = data[start...].firstIndex(of: 0x0A) ?? data.endIndex
+                let line = data[start..<end]
+                start = end + 1
+                if !line.isEmpty { return line }
+            }
+            return nil
+        }
+        return lines.lazy
             .compactMap { try? Self.decoder.decode(BackupClipboardItem.self, from: Data($0)) }
     }
 
@@ -138,9 +127,9 @@ struct BackupBundle: Sendable {
         }
     }
 
-    func decodeLearning<Value: Decodable>(_ part: LearningPart, as type: [Value].Type) -> [Value]? {
+    func decodeLearning<Value: Decodable>(_ part: LearningPart, as type: Value.Type) -> Value? {
         guard let data = try? Data(contentsOf: learningURL(part)) else { return nil }
-        return try? Self.decoder.decode([Value].self, from: data)
+        return try? Self.decoder.decode(Value.self, from: data)
     }
 
     // MARK: - Coding
@@ -161,31 +150,12 @@ struct BackupBundle: Sendable {
 
     // MARK: - Names
 
-    /// A note or snippet title becomes a filename here, so path separators cannot survive it.
-    static func sanitized(_ title: String) -> String {
-        let cleaned = title.components(separatedBy: Self.forbidden).joined(separator: "-")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        // Leading dots hide the file and spell `..`; an empty result still needs a name.
-        let trimmed = String(cleaned.drop { $0 == "." }.prefix(120))
-        return trimmed.isEmpty ? "Untitled" : trimmed
-    }
-
     static func isSafeName(_ name: String) -> Bool {
         !name.isEmpty && name != "." && name != ".."
             && name.rangeOfCharacter(from: Self.forbidden) == nil
     }
 
     private static let forbidden = CharacterSet(charactersIn: "/:\\\0")
-
-    private func uniqueName(base: String, extension ext: String, in directory: URL) -> String {
-        var candidate = "\(base).\(ext)"
-        var suffix = 1
-        while FileManager.default.fileExists(atPath: directory.appendingPathComponent(candidate).path) {
-            suffix += 1
-            candidate = "\(base) \(suffix).\(ext)"
-        }
-        return candidate
-    }
 
     private func create(_ url: URL) throws {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

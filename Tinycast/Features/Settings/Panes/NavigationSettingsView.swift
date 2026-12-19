@@ -10,12 +10,12 @@ struct NavigationSettingsView: View {
         return Form {
             Section {
                 Toggle(isOn: $settings.navigationEnabled) {
-                    SettingsRowTitle(.navigationNavigation, "Enable navigation")
-                    Text("Switch windows and search menu bar items.")
+                    SettingsFeatureToggleLabel(
+                        anchor: .navigationNavigation, title: "Enable navigation",
+                        subtitle: "Switch windows and search menu bar items.")
                 }
-            } header: {
-                SettingsSectionHeader(.navigationNavigation)
             }
+            .settingsAnchor(.navigationNavigation)
 
             // No "show in launcher" switch: the per-command checkboxes below already are one.
             FeatureCommandsSection(
@@ -27,7 +27,7 @@ struct NavigationSettingsView: View {
             // The menu-search command sits with the two settings that only it reads.
             Section {
                 if let entry = CommandCatalog.entry(for: .searchMenuItems) {
-                    FeatureCommandRow(entry: entry)
+                    LauncherItemRow(entry: entry)
                 }
 
                 Toggle(isOn: $settings.menuSearchShowsAppleMenu) {
@@ -35,8 +35,8 @@ struct NavigationSettingsView: View {
                 }
 
                 SettingsRow(
-                    title: "Disabled Applications",
-                    subtitle: "Their menus are never searched.",
+                    title: "Excluded Applications",
+                    subtitle: String(localized: "Their menus are never searched."),
                     anchor: .navigationMenuSearch
                 ) {
                     EmptyView()

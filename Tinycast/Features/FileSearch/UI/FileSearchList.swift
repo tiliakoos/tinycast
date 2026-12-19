@@ -10,6 +10,7 @@ struct FileSearchList: View {
     let onSelect: (FileSearchResult) -> Void
     let onActivate: (FileSearchResult) -> Void
     let onActions: (FileSearchResult) -> Void
+    let onDropped: () -> Void
 
     private var firstRowSelected: Bool {
         selectedID != nil && selectedID == results.first?.id
@@ -25,7 +26,8 @@ struct FileSearchList: View {
                             .selectionFrame(result.id == selectedID)
                             .contentShape(Rectangle())
                             .onRowClick(
-                                select: { onSelect(result) }, activate: { onActivate(result) }
+                                select: { onSelect(result) }, activate: { onActivate(result) },
+                                drag: result.rowDrag(dropped: onDropped)
                             )
                             .onRightClick { onActions(result) }
                     }
@@ -45,17 +47,30 @@ struct FileSearchList: View {
     }
 }
 
-private struct FileSearchRow: View {
+extension FileSearchResult {
+    /// The row's own fitted tile, which is warm by the time a pointer can reach it.
+    func rowDrag(dropped: @escaping () -> Void) -> RowDrag {
+        RowDrag(item: { .file(url, image: IconCache.cachedFitted(forFile: id)) }, dropped: dropped)
+    }
+}
+
+struct FileSearchRow: View {
 
     @Environment(\.metrics) private var metrics
     let result: FileSearchResult
     let selected: Bool
+    let showsLocation: Bool
+    let slot: Character?
     @State private var image: NSImage?
     @State private var hovered = false
 
-    init(result: FileSearchResult, selected: Bool) {
+    init(
+        result: FileSearchResult, selected: Bool, showsLocation: Bool = false, slot: Character? = nil
+    ) {
         self.result = result
         self.selected = selected
+        self.showsLocation = showsLocation
+        self.slot = slot
         _image = State(initialValue: IconCache.cachedFitted(forFile: result.id))
     }
 
@@ -67,8 +82,10 @@ private struct FileSearchRow: View {
 
     /// A folder is named by where it sits: half the hits are some `src` or `Tinycast`.
     private var label: Text {
-        guard result.isDirectory, !result.parentName.isEmpty else { return Text(result.name) }
-        let parent = Text("\(result.parentName)/").foregroundStyle(.secondary)
+        guard !showsLocation, result.isDirectory, !result.parentName.isEmpty else {
+            return Text(result.name)
+        }
+        let parent = Text(verbatim: "\(result.parentName)/").foregroundStyle(.secondary)
         return Text("\(parent)\(result.name)")
     }
 
@@ -82,13 +99,27 @@ private struct FileSearchRow: View {
                         .fill(Theme.Colors.iconPlaceholder)
                 }
             }
-            .frame(width: metrics.size.rowIcon, height: metrics.size.rowIcon)
-            // The column is too narrow for a path beside the name; the preview states it instead.
+            .frame(width: metrics.size.resultRowIcon, height: metrics.size.resultRowIcon)
             label
                 .font(metrics.typography.rowTitle)
                 .lineLimit(1)
                 .truncationMode(.middle)
+                .layoutPriority(1)
+            if showsLocation {
+                Text(result.parentPath)
+                    .font(metrics.typography.rowTrailing)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
             Spacer(minLength: 0)
+            SlotChordReveal(slot: slot) {
+                if showsLocation {
+                    Text(result.isDirectory ? "Folder" : "File")
+                        .font(metrics.typography.rowTrailing)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
         .padding(.horizontal, metrics.spacing.md)
         .padding(.vertical, metrics.spacing.sm)

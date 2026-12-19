@@ -5,13 +5,17 @@ struct MCPSecretStore: Sendable {
     struct Secrets: Codable, Equatable, Sendable {
         var headerValue: String
         var environment: [String: String]
+        var oauth: MCPOAuth.Credentials?
 
-        init(headerValue: String = "", environment: [String: String] = [:]) {
+        init(
+            headerValue: String = "", environment: [String: String] = [:], oauth: MCPOAuth.Credentials? = nil
+        ) {
             self.headerValue = headerValue
             self.environment = environment
+            self.oauth = oauth
         }
 
-        var isEmpty: Bool { headerValue.isEmpty && environment.isEmpty }
+        var isEmpty: Bool { headerValue.isEmpty && environment.isEmpty && oauth == nil }
     }
 
     private let keychain: KeychainSecretStore

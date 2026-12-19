@@ -10,26 +10,58 @@ struct SnippetsList: View {
     let onActivate: () -> Void
     let onActions: (StoredSnippet) -> Void
 
+    private enum Row: Identifiable {
+        case header(String)
+        case item(StoredSnippet)
+        var id: String {
+            switch self {
+            case .header(let title): return "header-" + title
+            case .item(let record): return record.id
+            }
+        }
+    }
+
     private var firstRowSelected: Bool {
         selectedID != nil && selectedID == results.first?.id
     }
 
+    /// The store lists pinned first, so this emits a header on the one boundary.
+    private var rows: [Row] {
+        var rows: [Row] = []
+        var currentTitle: String?
+        for record in results {
+            let title = record.snippet.isPinned ? String(localized: "Pinned") : String(localized: "Snippets")
+            if title != currentTitle {
+                rows.append(.header(title))
+                currentTitle = title
+            }
+            rows.append(.item(record))
+        }
+        return rows
+    }
+
     var body: some View {
-        ScrollViewReader { proxy in
+        let rows = rows
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(results) { record in
-                        SnippetRow(record: record, selected: record.id == selectedID)
-                            .selectionFrame(record.id == selectedID)
-                            .contentShape(Rectangle())
-                            .onTapGesture { onSelect(record) }
-                            .simultaneousGesture(
-                                TapGesture(count: 2).onEnded {
-                                    onSelect(record)
-                                    onActivate()
-                                }
-                            )
-                            .onRightClick { onActions(record) }
+                    ForEach(rows) { row in
+                        switch row {
+                        case .header(let title):
+                            SectionHeader(title: title, isFirst: row.id == rows.first?.id)
+                        case .item(let record):
+                            SnippetRow(record: record, selected: record.id == selectedID)
+                                .selectionFrame(record.id == selectedID)
+                                .contentShape(Rectangle())
+                                .onTapGesture { onSelect(record) }
+                                .simultaneousGesture(
+                                    TapGesture(count: 2).onEnded {
+                                        onSelect(record)
+                                        onActivate()
+                                    }
+                                )
+                                .onRightClick { onActions(record) }
+                        }
                     }
                 }
                 .padding(.horizontal, metrics.spacing.md)
@@ -49,6 +81,7 @@ struct SnippetsList: View {
 private struct SnippetRow: View {
 
     @Environment(\.metrics) private var metrics
+    @Environment(HotKeyManager.self) private var hotKeys
     let record: StoredSnippet
     let selected: Bool
     @State private var hovered = false
@@ -61,14 +94,7 @@ private struct SnippetRow: View {
 
     var body: some View {
         HStack(spacing: metrics.spacing.lg) {
-            RoundedRectangle(cornerRadius: metrics.radius.thumbnail, style: .continuous)
-                .fill(Theme.Colors.controlSurface)
-                .frame(width: metrics.size.rowIcon, height: metrics.size.rowIcon)
-                .overlay(
-                    Image(systemName: "curlybraces")
-                        .font(.system(size: 12))
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(.secondary))
+            ResultRowSymbol(name: CommandID.searchSnippets.sfSymbol)
             Text(record.snippet.name)
                 .font(metrics.typography.rowTitle)
                 .lineLimit(1)
@@ -78,6 +104,13 @@ private struct SnippetRow: View {
                     .font(metrics.typography.keyCap)
                     .foregroundStyle(Theme.Colors.textTertiary)
                     .lineLimit(1)
+            }
+            if let keycaps = hotKeys.binding(for: .snippet(id: record.id))?.keycaps {
+                HStack(spacing: metrics.spacing.xxs) {
+                    ForEach(Array(keycaps.enumerated()), id: \.offset) { _, cap in
+                        KeyCapChip(text: cap, style: .outline)
+                    }
+                }
             }
         }
         .padding(.horizontal, metrics.spacing.md)
@@ -115,6 +148,7 @@ struct SnippetPreview: View {
 /// The "Information" block; everything in it is already in memory, so nothing is gathered off-main.
 private struct SnippetInfoSection: View {
     @Environment(\.metrics) private var metrics
+    @Environment(HotKeyManager.self) private var hotKeys
     let record: StoredSnippet
 
     private struct InfoRow: Identifiable {
@@ -124,13 +158,19 @@ private struct SnippetInfoSection: View {
     }
 
     private var rows: [InfoRow] {
-        var rows = [InfoRow(label: "Name", value: record.snippet.name)]
+        var rows = [InfoRow(label: String(localized: "Name"), value: record.snippet.name)]
         if let keyword = record.snippet.keyword, !keyword.isEmpty {
-            rows.append(InfoRow(label: "Keyword", value: keyword))
+            rows.append(InfoRow(label: String(localized: "Keyword"), value: keyword))
         }
-        rows.append(InfoRow(label: "File", value: record.fileURL.lastPathComponent))
+        if let keycaps = hotKeys.binding(for: .snippet(id: record.id))?.keycaps {
+            rows.append(InfoRow(label: String(localized: "Shortcut"), value: keycaps.joined()))
+        }
         rows.append(
-            InfoRow(label: "Characters", value: record.snippet.text.count.formatted()))
+            InfoRow(label: String(localized: "File"), value: record.fileURL.lastPathComponent))
+        rows.append(
+            InfoRow(
+                label: String(localized: "Characters"),
+                value: record.snippet.text.count.formatted()))
         return rows
     }
 

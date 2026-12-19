@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import QuickLookUI
 import SwiftUI
 
 @MainActor
@@ -9,58 +10,69 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
     private(set) var previousApp: NSRunningApplication?
     /// Our key window at summon time, so hiding hands focus back to Settings, not a stale app.
     private(set) weak var previousOwnWindow: NSWindow?
+    private(set) var previousTarget: InjectionTarget?
     private var popToRootTimer: Timer?
     // Reopen beat the timeout, so select the preserved query.
     private var queryWasPreserved = false
     /// Resolved once per show; the top edge is the one that must not drift.
     private var anchor: CGPoint?
+    // The laid-out frame's inset, including during synchronous resize callbacks.
+    private var renderingOutset: CGFloat = 0
     /// Live only between mouse-down and mouse-up on a drag handle; nil means a move was ours.
     private var drag: DragSession?
     private let dropGuides = PaletteDropGuideController()
+    let quickLook = PaletteQuickLookController()
     /// ⌘V: `Edit ▸ Paste` claims it before `sendEvent` whenever the board also carries text.
     private var pasteMonitor: Any?
-    /// ⌘⎋: the window server claims it, so no keystroke is left for the responder chain to see.
+    /// ⌘esc: the window server claims it, so no keystroke is left for the responder chain to see.
     private lazy var commandEscapeTap = CommandEscapeTap { [weak self] in
-        guard let self, self.panel?.isKeyWindow == true else { return false }
+        guard let self, self.panel?.isKeyWindow == true else { return }
         self.core.palette.prepare(mode: .launcher)
-        return true
     }
 
-    /// What a drag in flight needs: where home is, and whether releasing now would land there.
     private struct DragSession {
         var home: CGPoint
         var screenFrame: CGRect
         var visibleFrame: CGRect
         var displayKey: String
-        var armed = false
-        /// The guides wait for this, so a click that never moves the panel doesn't flash them.
+        var snap: PalettePlacement.Snap
+        var verticalEntryY: CGFloat?
+        var lastRawAnchor: CGPoint
+        var lastSampleTime: TimeInterval?
         var moved = false
     }
 
     init(core: AppCore) {
         self.core = core
+        super.init()
+        quickLook.onKeyLost = { [unowned core] in
+            core.paletteCoordinator.hidePalette(restoreFocus: false)
+        }
     }
 
     var isVisible: Bool { panel?.isVisible ?? false }
 
-    /// What the palette covered when it was summoned, for anything it expands into on dismissal.
-    var previousTarget: InjectionTarget? {
-        InjectionTarget.behindPalette(ownWindow: previousOwnWindow, app: previousApp)
-    }
+    /// Where the panel sits in screen coordinates, so an overlay drawn under it can avoid it.
+    var visibleFrame: CGRect? { panel.flatMap { $0.isVisible ? $0.frame : nil } }
+
+    /// The palette's own view, for AppKit UI that must be anchored to it rather than drawn.
+    var anchorView: NSView? { panel?.isVisible == true ? panel?.contentView : nil }
 
     func show() {
         Signposts.interval("PaletteWindowController.show") {
-            // Summoned over one of our own windows: there is no external paste or focus target.
-            let frontmost = NSWorkspace.shared.frontmostApplication
-            let ownPID = NSRunningApplication.current.processIdentifier
-            previousApp = frontmost?.processIdentifier == ownPID ? nil : frontmost
-            // Recorded even when another app is frontmost: our panels take key without activating.
+            core.palette.focusToken = UUID()
             let key = NSApp.keyWindow
-            // A mode switch re-shows the palette while it holds key; keep what it recorded then.
-            if key !== panel { previousOwnWindow = key }
-            // Once per summon, and from `previousApp`, so the label names the paste target.
-            core.palette.pasteTarget = PasteTarget(app: previousApp)
+            // A mode switch must keep the editor or app that held the caret at summon time.
+            if !isVisible || key !== panel {
+                let frontmost = FrontmostApp.current
+                previousApp = frontmost == .current ? nil : frontmost
+                previousOwnWindow = key
+                previousTarget = InjectionTarget.behindPalette(ownWindow: key, app: previousApp)
+                core.palette.pasteTarget = PasteTarget(app: previousTarget?.externalApp)
+            }
             let panel = ensurePanel()
+            // Undo a sink a modal left behind, unless one is still up.
+            if NSApp.modalWindow == nil { panel.level = .palette }
             // Open disarmed: a pointer already over a row must not highlight it.
             core.palette.disarmHoverHighlight(pointerAt: NSEvent.mouseLocation)
             // Re-resolve the anchor now, then hold it so resizes never move the window.
@@ -75,8 +87,6 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
             core.calendarCoordinator.paletteDidShow()
             core.palette.noteVisible(true)
             core.clipboardStore.setTextSearchActive(true)
-            // Only while we are on screen: a system-wide tap has no business outliving the window.
-            commandEscapeTap.enable()
             // Non-activating, so summoning never raises our own aux windows behind it.
             panel.makeKeyAndOrderFront(nil)
             panel.orderFrontRegardless()
@@ -117,8 +127,7 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
 
     /// A local monitor sees the key before menu dispatch; returning nil swallows it.
     private func installPasteMonitor() {
-        pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) {
-            [weak self] event in
+        pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.panel?.isKeyWindow == true,
                 Self.commandCharacter(from: event) == "v"
             else { return event }
@@ -130,17 +139,22 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
     private func attachPastedFile() -> Bool {
         let files = PasteboardFiles.urls(on: .general)
         switch core.palette.mode {
-        case .ai: return core.aiChatCoordinator.attachPastedFile(files: files)
-        case .launcher: return core.aiChatCoordinator.attachPastedFileFromLauncher(files: files)
+        case .ai: return core.quickAICoordinator.attachPastedFile(files: files)
+        case .launcher: return core.quickAICoordinator.attachPastedFileFromLauncher(files: files)
         default: return false
         }
     }
 
     func hide(restoreFocus: Bool) {
+        previousTarget = nil
+        NotesPanel.refusesInheritedKey = previousOwnWindow?.isVisible != true
         panel?.orderOut(nil)
+        NotesPanel.refusesInheritedKey = false
         commandEscapeTap.disable()
         core.inputSourceSwitcher.endSession()
         core.calendarCoordinator.paletteDidHide()
+        core.roomCoordinator.paletteDidHide()
+        quickLook.close()
         core.palette.noteVisible(false)
         core.clipboardStore.setTextSearchActive(false)
         // Drop the anchor, so the next summon re-resolves for the screen in use then.
@@ -162,20 +176,19 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// Pop to Root Search: reset now, or after the delay unless a reopen consumes it.
     private func schedulePopToRoot() {
-        // Don't pop to root if an extension is waiting for OAuth authorization in the browser.
-        guard !core.extensions.isAuthorizing else { return }
+        guard !core.extensions.isSigningIn else { return }
         popToRootTimer?.invalidate()
         let timeout = core.settings.popToRootTimeout
         guard timeout != .immediately else {
             popToRoot()
             return
         }
-        popToRootTimer = Timer.scheduledTimer(withTimeInterval: timeout.interval, repeats: false) {
-            [weak self] _ in
+        popToRootTimer = Timer.scheduledTimer(
+            withTimeInterval: timeout.interval, repeats: false
+        ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, !self.core.extensions.isAuthorizing else { return }
+                guard let self else { return }
                 self.popToRootTimer = nil
                 self.popToRoot()
             }
@@ -184,51 +197,50 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
 
     /// The screen only: a conversation is not a typed query, and `Opens To` decides its lifetime.
     private func popToRoot() {
+        core.fileSearch.cancel()
         core.palette.prepare(mode: .launcher)
     }
 
     /// Skip the Pop to Root Search delay, for a close that means to reset as well as hide.
     func popToRootNow() {
-        guard !core.extensions.isAuthorizing else { return }
         popToRootTimer?.invalidate()
         popToRootTimer = nil
         popToRoot()
     }
 
-    /// True while a hidden palette still holds pre-close state; consuming cancels the reset.
+    /// True while a hidden palette keeps its screen: a reset is pending, or a sign-in holds it.
     func consumePreservedState() -> Bool {
-        guard let timer = popToRootTimer else { return false }
+        guard let timer = popToRootTimer else { return core.extensions.isSigningIn }
         timer.invalidate()
         popToRootTimer = nil
         queryWasPreserved = true
         return true
     }
 
-    /// Paste into the previous app while the palette stays frontmost.
-    @discardableResult
-    func pasteKeepingWindowOpen(_ item: ClipboardItem, store: ClipboardStore) -> Bool {
-        Paster.pasteInPlace(item, store: store, into: previousApp)
-    }
-
-    /// String flavor of the above, for emoji/symbol pastes.
-    func pasteStringKeepingWindowOpen(_ text: String) {
-        Paster.pasteStringInPlace(text, into: previousApp)
-    }
-
     // MARK: - NSWindowDelegate
 
-    /// Not for one of our own dialogs: hiding would tear down a command mid-`confirmAlert`.
+    /// Not for a dialog or a modal: hiding tears down a running command.
     func windowDidResignKey(_ notification: Notification) {
+        commandEscapeTap.disable()
         guard isVisible, !core.isShowingDialog else { return }
         if core.palette.menuOpen { return }
+        if quickLook.isVisible {
+            quickLook.noteKeyLost()
+            return
+        }
+        // A file panel sets its own level under ours, so sink rather than dismiss.
+        if NSApp.modalWindow != nil {
+            panel?.level = .normal
+            return
+        }
         core.paletteCoordinator.hidePalette(restoreFocus: false)
     }
 
-    /// Re-bump a turn later: on the first show a synchronous bump lands before `onChange`.
     func windowDidBecomeKey(_ notification: Notification) {
+        commandEscapeTap.enable()
+        panel?.level = .palette
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            core.palette.focusToken = UUID()
             // A re-summon leaves first responder where it was, so neither of these gets an event.
             panel?.trackComposition()
             if let context = panel?.fieldEditorContext {
@@ -244,61 +256,127 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
     /// A drag re-anchors the session, so the next resize grows from where the user left it.
     func windowDidMove(_ notification: Notification) {
         guard let panel else { return }
-        let moved = CGPoint(x: panel.frame.minX, y: panel.frame.maxY)
-        anchor = moved
-        guard drag != nil else { return }
-        trackDrag(to: moved)
+        let moved = PalettePlacement.anchor(of: panel.frame, outset: renderingOutset)
+        guard moved != anchor else { return }
+        guard drag != nil else { anchor = moved; return }
+        let snapped = trackDrag(to: moved)
+        anchor = snapped
+        if snapped != moved {
+            let contentSize = panel.frame.insetBy(dx: renderingOutset, dy: renderingOutset).size
+            panel.setFrameOrigin(
+                PalettePlacement.frame(at: snapped, size: contentSize, outset: renderingOutset).origin)
+        }
+    }
+
+    // MARK: - Quick Look
+
+    nonisolated override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel?) -> Bool {
+        MainActor.assumeIsolated { quickLook.acceptsControl }
+    }
+
+    nonisolated override func beginPreviewPanelControl(_ panel: QLPreviewPanel?) {
+        guard let panel else { return }
+        MainActor.assumeIsolated { quickLook.beginControl(of: panel) }
+    }
+
+    nonisolated override func endPreviewPanelControl(_ panel: QLPreviewPanel?) {
+        guard let panel else { return }
+        MainActor.assumeIsolated {
+            quickLook.endControl(of: panel)
+            if isVisible { self.panel?.makeKey() }
+        }
     }
 
     // MARK: - Dragging
 
     /// A press on a drag handle passed the slop that makes it a drag; the guides follow the move.
     func beginDrag() {
-        guard let screen = panel?.screen ?? targetScreen() else { return }
+        guard let panel, let screen = panel.screen ?? targetScreen() else { return }
+        let home = defaultAnchor(on: screen)
+        let current = PalettePlacement.anchor(of: panel.frame, outset: renderingOutset)
+        let candidate = PalettePlacement.snapped(
+            current, home: home, visibleFrame: screen.visibleFrame,
+            expandedHeight: metrics.size.panelHeight,
+            within: Theme.Size.paletteSnapDistance, previous: nil, speed: 0)
+        // Mere proximity must not latch a fast drag before its first move.
+        let pixel = 1 / screen.backingScaleFactor
+        let restingSnap = PalettePlacement.Snap(
+            anchor: current,
+            centeredX: candidate.centeredX && abs(candidate.anchor.x - current.x) <= pixel,
+            height: abs(candidate.anchor.y - current.y) <= pixel ? candidate.height : nil)
         drag = DragSession(
-            home: defaultAnchor(on: screen), screenFrame: screen.frame,
-            visibleFrame: screen.visibleFrame, displayKey: screen.displayKey)
+            home: home, screenFrame: screen.frame, visibleFrame: screen.visibleFrame,
+            displayKey: screen.displayKey, snap: restingSnap,
+            lastRawAnchor: current, lastSampleTime: nil)
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
     }
 
-    /// Release: snap home and forget the stored position, or remember where it was dropped.
+    /// The home detent restores the default; other drops remember their display-relative position.
     func endDrag() {
         let session = drag
-        // Cleared before the snap, so `positionPanel`'s own move isn't read as more dragging.
         drag = nil
         dropGuides.hide()
-        guard let panel, let session, session.moved else { return }
-        guard session.armed else {
-            core.settings.setPalettePosition(
-                anchor.map { PalettePlacement.offset(of: $0, on: session.visibleFrame) },
-                on: session.displayKey)
+        guard let session, session.moved, let anchor else { return }
+        if session.snap.centeredX && session.snap.height == .home {
+            core.settings.setPalettePosition(nil, on: session.displayKey, expandedCenter: false)
             return
         }
-        anchor = session.home
-        positionPanel(panel, collapsed: core.paletteCoordinator.paletteIsCollapsed)
-        core.settings.setPalettePosition(nil, on: session.displayKey)
+        core.settings.setPalettePosition(
+            PalettePlacement.offset(of: anchor, on: session.visibleFrame), on: session.displayKey,
+            expandedCenter: session.snap.centeredX && session.snap.height == .expandedCenter)
     }
 
-    /// Keep the guides on the panel's screen, armed only while a release would snap it home.
-    private func trackDrag(to moved: CGPoint) {
-        guard var session = drag else { return }
+    /// Snap live, with height detents available only on the centre line.
+    private func trackDrag(to moved: CGPoint) -> CGPoint {
+        guard var session = drag else { return moved }
+        let now = ProcessInfo.processInfo.systemUptime
+        let travel = hypot(moved.x - session.lastRawAnchor.x, moved.y - session.lastRawAnchor.y)
+        let elapsed = session.lastSampleTime.map { now - $0 } ?? 1.0 / 60
+        let speed = travel / max(elapsed, 0.001)
+        session.lastRawAnchor = moved
+        session.lastSampleTime = now
         if let screen = panel?.screen, screen.frame != session.screenFrame {
             session.screenFrame = screen.frame
             session.visibleFrame = screen.visibleFrame
             session.displayKey = screen.displayKey
             session.home = defaultAnchor(on: screen)
+            session.snap = PalettePlacement.Snap(anchor: moved, centeredX: false, height: nil)
+            session.verticalEntryY = nil
         }
-        session.armed = PalettePlacement.isSnapping(
-            moved, to: session.home, within: Theme.Size.paletteSnapDistance)
+        let snap = PalettePlacement.snapped(
+            moved, home: session.home, visibleFrame: session.visibleFrame,
+            expandedHeight: metrics.size.panelHeight, within: Theme.Size.paletteSnapDistance,
+            previous: session.snap, speed: speed)
+        let enteredVertical = snap.centeredX && !session.snap.centeredX
+        let enteredHome = snap.height == .home && session.snap.height != .home
+        if enteredVertical { session.verticalEntryY = moved.y }
+        if let verticalEntryY = session.verticalEntryY,
+            !snap.centeredX || abs(moved.y - verticalEntryY) > Theme.Size.dropGuideCombinedFlashTolerance
+        {
+            session.verticalEntryY = nil
+        }
+        if enteredVertical || (snap.height != nil && snap.height != session.snap.height) {
+            NSHapticFeedbackManager.defaultPerformer.perform(
+                .alignment, performanceTime: .drawCompleted)
+        }
         if session.moved {
-            dropGuides.move(home: session.home, screenFrame: session.screenFrame)
-            dropGuides.setArmed(session.armed)
+            dropGuides.move(
+                home: session.home, screenFrame: session.screenFrame, dragged: snap.anchor)
         } else {
-            session.moved = true
             dropGuides.show(
                 home: session.home, width: metrics.size.panelWidth,
-                screenFrame: session.screenFrame, armed: session.armed)
+                screenFrame: session.screenFrame, dragged: snap.anchor)
         }
+        if enteredHome {
+            dropGuides.flash(session.verticalEntryY == nil ? .horizontal : .both)
+            session.verticalEntryY = nil
+        } else if enteredVertical {
+            dropGuides.flash(.vertical)
+        }
+        session.snap = snap
+        session.moved = true
         drag = session
+        return snap.anchor
     }
 
     // MARK: - Private
@@ -322,7 +400,7 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
                 core.extensionCoordinator.exitExtensionScreen()
                 return true
             }
-            if core.palette.mode == .ai, core.aiChatCoordinator.removeLastAttachment() {
+            if core.palette.mode == .ai, core.quickAICoordinator.removeLastAttachment() {
                 return true
             }
             if core.palette.pop() { return true }
@@ -331,15 +409,52 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
             return true
         }
         installPasteMonitor()
-        // Handled at the panel: a focused preview answers Escape before the palette's own handler.
         panel.onEscape = { [weak self] in
-            guard let self, core.palette.fileSearchQuickLook else { return false }
-            core.palette.fileSearchQuickLook = false
-            return true
+            guard let self else { return false }
+            if core.palette.mode == .customCommandEditor, !core.palette.isComposing {
+                core.customCommandCoordinator.cancelCustomCommandEditing()
+                return true
+            }
+            if core.palette.mode == .eventEditor, !core.palette.isComposing {
+                core.calendarCoordinator.cancelEventEditing()
+                return true
+            }
+            if core.palette.mode == .quicklinkEditor, !core.palette.isComposing {
+                core.quicklinkCoordinator.cancelQuicklinkEditing()
+                return true
+            }
+            if core.palette.mode == .snippetEditor, !core.palette.isComposing {
+                core.snippetCoordinator.cancelSnippetEditing()
+                return true
+            }
+            return false
         }
         // Handled at the panel: the field editor or a missing main menu eats these first.
         panel.onCommandShortcut = { [weak self] event in
             guard let self else { return false }
+            if core.palette.mode.isNativeEditor,
+                event.keyCode == kVK_Return || event.keyCode == kVK_ANSI_KeypadEnter,
+                event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+                !core.palette.isComposing
+            {
+                switch core.palette.mode {
+                case .quicklinkEditor:
+                    core.quicklinkCoordinator.saveQuicklink()
+                case .snippetEditor:
+                    core.snippetCoordinator.requestSnippetSave()
+                case .eventEditor:
+                    core.calendarCoordinator.saveEvent()
+                case .customCommandEditor:
+                    core.customCommandCoordinator.saveCustomCommand()
+                default: break
+                }
+                return true
+            }
+            if core.palette.mode == .launcher, let zoom = Self.emojiGridZoom(from: event),
+                zoom != .actualSize, core.widgets.resizeSelected(by: zoom == .zoomIn ? 1 : -1)
+            {
+                return true
+            }
             if self.core.palette.mode == .emoji, let zoom = Self.emojiGridZoom(from: event) {
                 self.core.palette.noteEmojiGridZoom(zoom)
                 return true
@@ -353,9 +468,6 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
             }
             guard let character = Self.commandCharacter(from: event) else { return false }
             switch character {
-            case ",":
-                self.core.settingsCoordinator.showSettings()
-                return true
             // Pin. Swallowed on every screen, since ⌘. only ever means cancel to a search field.
             case ".":
                 self.core.palette.notePinChord()
@@ -389,8 +501,9 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
         guard let anchor = resolveAnchor() else { return }
         let size = metrics.size
         let height = collapsed ? size.compactHeight : size.panelHeight
-        let frame = NSRect(
-            x: anchor.x, y: anchor.y - height, width: size.panelWidth, height: height)
+        renderingOutset = collapsed ? Theme.Size.paletteGlassOutset : 0
+        let frame = PalettePlacement.frame(
+            at: anchor, size: CGSize(width: size.panelWidth, height: height), outset: renderingOutset)
         panel.setFrame(frame, display: true)
     }
 
@@ -410,14 +523,21 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
     /// This display's own corner, unless too little of the bar would stay grabbable.
     private func restoredAnchor(on screen: NSScreen) -> CGPoint? {
         guard let offset = core.settings.palettePosition(on: screen.displayKey) else { return nil }
+        let stored = PalettePlacement.anchor(for: offset, on: screen.visibleFrame)
+        let position =
+            core.settings.paletteExpandedCenterDisplays.contains(screen.displayKey)
+            ? CGPoint(
+                x: defaultAnchor(on: screen).x,
+                y: PalettePlacement.expandedCenterY(
+                    in: screen.visibleFrame, expandedHeight: metrics.size.panelHeight))
+            : stored
         return PalettePlacement.restored(
-            PalettePlacement.anchor(for: offset, on: screen.visibleFrame),
+            position,
             graspable: CGSize(width: metrics.size.panelWidth, height: metrics.size.compactHeight),
             visibleFrame: screen.visibleFrame,
             minimumVisible: Theme.Size.paletteMinimumVisible)
     }
 
-    /// The untouched placement on one display; the summon path and the drop guides share it.
     private func defaultAnchor(on screen: NSScreen) -> CGPoint {
         PalettePlacement.defaultAnchor(
             in: screen.visibleFrame, width: metrics.size.panelWidth,
