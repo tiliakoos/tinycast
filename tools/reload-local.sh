@@ -32,7 +32,8 @@ xcodebuild -project Tinycast.xcodeproj -scheme Tinycast -configuration Release \
     MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" \
     -quiet build
 
-./Scripts/verify-signature.sh "$APP"
+# Upstream's verify-signature.sh now demands a Developer ID, so check only the seal.
+codesign --verify --deep --strict "$APP"
 
 osascript -e "quit app id \"$BUNDLE_ID\"" 2>/dev/null || true
 sleep 1
